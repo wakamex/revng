@@ -510,3 +510,4 @@ model/drop-types/UnionCascade.yml
 model/drop-types/UnionPartialDrop.yml
 model/import-binary/pe-exports.yml
 model/import-binary/pe-headers.yml
+lift/helper-written-csv-passthrough.S
