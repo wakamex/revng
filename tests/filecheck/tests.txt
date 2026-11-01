@@ -518,3 +518,4 @@ model/drop-types/UnionPartialDrop.yml
 model/import-binary/pe-exports.yml
 model/import-binary/pe-headers.yml
 segregate-stack-accesses/return-value-overlapping-arguments.S
+lift/null-check-or.S
