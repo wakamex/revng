@@ -140,12 +140,14 @@ public:
 
   // Keep base definitions separate while their fields are being populated.
   // Consumers see a union containing the base type and the pointer alternative.
+  // A float has no pointer alternative.
   const UpcastableType &withAlternatives(const LayoutTypeSystemNode *Node,
                                         TupleTree<model::Binary> &Model) {
     const UpcastableType &Base = at(Node);
     uint64_t PointerSize = model::Architecture::getPointerSize(Model->Architecture());
     if (not Node->HasUnknownPointee or isPointerNode(Node)
-        or Node->Size < PointerSize or hasPointerFieldAtStart(Node, PointerSize))
+        or Node->Size < PointerSize or hasPointerFieldAtStart(Node, PointerSize)
+        or Base->isFloatPrimitive())
       return Base;
     // The alternative of a primitive, such as a generic 64-bit value, is the
     // same union wherever it appears, so it is defined once. Any other base
@@ -250,8 +252,14 @@ getOrCreateUpcastableScalarType(const LTSN *ScalarNode,
 
   } else if (isLeaf(ScalarNode)) {
 
-    Result = model::PrimitiveType::make(model::PrimitiveKind::Generic,
-                                        ScalarNode->Size);
+    // A leaf that some load passed to, or some store took from, a soft-float
+    // operation of its size, none of another size and no integer arithmetic,
+    // is a float
+    auto Kind = model::PrimitiveKind::Generic;
+    if (ScalarNode->FloatWidths == ScalarNode->Size and not ScalarNode->IntegerUse
+        and (ScalarNode->Size == 4 or ScalarNode->Size == 8))
+      Kind = model::PrimitiveKind::Float;
+    Result = model::PrimitiveType::make(Kind, ScalarNode->Size);
     if (not Result->verify()) {
       // If we do not support this primitive type, use a struct instead.
       Result = makeStructOrUnion(Model, ScalarNode);

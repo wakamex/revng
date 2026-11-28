@@ -480,6 +480,7 @@ clift/types/union-with-pointer-recursion.mlir
 clift/unique-fallthrough-branch-hoisting/hoist-else.mlir
 clift/unique-fallthrough-branch-hoisting/hoist-then.mlir
 clifter/call-site-prototype-integer-sizes.S
+data-layout/float-fields.S
 detect-abi/call-ends-function.S
 detect-abi/compared-call-argument.S
 detect-abi/direct-tail-call-returns.S

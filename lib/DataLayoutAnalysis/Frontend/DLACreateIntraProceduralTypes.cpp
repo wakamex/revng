@@ -111,6 +111,86 @@ AnalysisKey IntegerAddressAA::Key;
 } // namespace
 
 static Logger Log("dla-offset-split");
+
+/// The name of the soft-float operation \p V calls, through casts
+static llvm::StringRef softFloatCallee(llvm::Value *V) {
+  V = V->stripPointerCasts();
+  while (auto *Cast = llvm::dyn_cast<llvm::CastInst>(V))
+    V = Cast->getOperand(0);
+  if (auto *Call = llvm::dyn_cast<llvm::CallInst>(V))
+    if (auto *Callee = Call->getCalledFunction())
+      return Callee->getName();
+  return {};
+}
+
+/// Whether the soft-float operation \p Name returns a float of \p Width bytes
+static bool returnsFloat(llvm::StringRef Name, uint64_t Width) {
+  std::string Prefix = "float" + std::to_string(Width * 8) + "_";
+  if (Name.ends_with("_to_" + Prefix.substr(0, Prefix.size() - 1)))
+    return true;
+  if (not Name.consume_front(Prefix))
+    return false;
+  // Comparisons, tests and conversions to other types return no float
+  for (llvm::StringRef Other : { "to_", "eq", "le", "lt", "unordered", "is_" })
+    if (Name.starts_with(Other))
+      return false;
+  return true;
+}
+
+/// Whether \p V is integer arithmetic or a comparison
+static bool isIntegerArithmetic(llvm::Value *V) {
+  return llvm::isa<llvm::BinaryOperator>(V) or llvm::isa<llvm::ICmpInst>(V);
+}
+
+/// IntegerUse for an access by \p I moving \p Val: a load whose value goes
+/// to integer arithmetic, or a store of what integer arithmetic computed
+static bool integerUse(llvm::Instruction &I, llvm::Value *Val) {
+  if (llvm::isa<llvm::LoadInst>(I)) {
+    for (llvm::User *U : I.users()) {
+      llvm::Value *Use = U;
+      while (auto *Cast = llvm::dyn_cast<llvm::CastInst>(Use)) {
+        if (Cast->user_empty())
+          break;
+        Use = *Cast->user_begin();
+      }
+      if (isIntegerArithmetic(Use))
+        return true;
+    }
+    return false;
+  }
+  llvm::Value *Stored = Val;
+  while (auto *Cast = llvm::dyn_cast<llvm::CastInst>(Stored))
+    Stored = Cast->getOperand(0);
+  return isIntegerArithmetic(Stored);
+}
+
+/// FloatWidths for an access of \p Size bytes by \p I moving \p Val: a
+/// load whose value is passed to a soft-float operation on floats of that
+/// size, or a store of what such an operation returns
+static uint8_t floatWidths(llvm::Instruction &I,
+                           llvm::Value *Val,
+                           uint64_t Size) {
+  if (Size != 4 and Size != 8)
+    return 0;
+  std::string Prefix = "float" + std::to_string(Size * 8) + "_";
+  if (llvm::isa<llvm::LoadInst>(I)) {
+    for (llvm::User *U : I.users()) {
+      llvm::Value *Use = U;
+      while (auto *Cast = llvm::dyn_cast<llvm::CastInst>(Use)) {
+        if (Cast->user_empty())
+          break;
+        Use = *Cast->user_begin();
+      }
+      if (auto *Call = llvm::dyn_cast<llvm::CallInst>(Use))
+        if (auto *Callee = Call->getCalledFunction())
+          if (Callee->getName().starts_with(Prefix))
+            return static_cast<uint8_t>(Size);
+    }
+    return 0;
+  }
+  return returnsFloat(softFloatCallee(Val), Size) ? static_cast<uint8_t>(Size) :
+                                                     0;
+}
 static Logger NoPrototypeLog("dla-intra-call-without-prototype");
 
 class DLATypeSystemLLVMBuilder::InstanceLinkAdder {
@@ -977,6 +1057,8 @@ bool Builder::createIntraproceduralTypes(llvm::Module &M) {
           }
           auto *AccessNode = TS.createArtificialLayoutType();
           AccessNode->Size = AccessSize;
+          AccessNode->FloatWidths = floatWidths(I, Val, AccessSize);
+          AccessNode->IntegerUse = integerUse(I, Val);
           AccessNode->InterferingInfo = AllChildrenAreNonInterfering;
 
           // Add link between pointer node and access node

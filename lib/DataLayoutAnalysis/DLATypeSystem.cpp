@@ -371,6 +371,8 @@ void LayoutTypeSystem::mergeNodes(llvm::ArrayRef<LayoutTypeSystemNode *>
       Into->Size = std::max(Into->Size, From->Size);
     }
     Into->NonScalar |= From->NonScalar;
+    Into->FloatWidths |= From->FloatWidths;
+    Into->IntegerUse |= From->IntegerUse;
     Into->IsTypeRoot |= From->IsTypeRoot;
     Into->HasUnknownPointee |= From->HasUnknownPointee;
 

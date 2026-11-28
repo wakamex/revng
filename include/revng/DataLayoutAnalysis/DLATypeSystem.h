@@ -455,6 +455,13 @@ public:
   uint64_t Size{};
   InterferingChildrenInfo InterferingInfo{ Unknown };
   bool NonScalar{ false };
+  /// The float widths this node was loaded or stored as: 4 when a load passed
+  /// it to, or a store took it from, a 32-bit soft-float operation, 8 for a
+  /// 64-bit one
+  uint8_t FloatWidths{ 0 };
+  /// Whether a load passed this node to, or a store took it from, integer
+  /// arithmetic or a comparison, as code working on a float's bits does
+  bool IntegerUse{ false };
   // A function argument or return whose own layout remains observable.
   bool IsTypeRoot{ false };
   // A pointer interpretation at offset zero whose pointee layout was pruned.
