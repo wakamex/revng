@@ -144,6 +144,25 @@ public:
 
   [[nodiscard]] std::optional<Converted>
   tryConvert(const model::RawFunctionDefinition &OriginalType) {
+    // A function with no arguments and no return values that preserves a
+    // register the ABI lets a callee clobber keeps its raw prototype, which
+    // tells its callers so and looks the same in C: MSVC's stack probe,
+    // __chkstk, takes a frame's size in rax and leaves it there, and its
+    // callers subtract rax from the stack pointer after calling it
+    if (OriginalType.Arguments().empty() and OriginalType.ReturnValues().empty()
+        and OriginalType.StackArgumentsType().isEmpty()) {
+      const auto &CalleeSaved = ABI.CalleeSavedRegisters();
+      for (model::Register::Values Register : OriginalType.PreservedRegisters()) {
+        if (not llvm::is_contained(CalleeSaved, Register)) {
+          revng_log(Log,
+                    "It preserves "
+                      << model::Register::getName(Register).str()
+                      << ", which the ABI does not: it stays raw.");
+          return std::nullopt;
+        }
+      }
+    }
+
     model::RawFunctionDefinition FunctionType = withEveryPosition(ABI,
                                                                   OriginalType);
 

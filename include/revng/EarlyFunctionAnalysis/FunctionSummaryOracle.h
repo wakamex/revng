@@ -147,6 +147,13 @@ public:
 /// This oracle can be populated with analysis results. But even if it has not
 /// been populated with any result, it will still provide conservative results
 /// about the function.
+/// Whether \p CFG leaves the function other than by returning, such as by a
+/// call or a tail call
+bool callsAnything(const SortedVector<efa::BasicBlock> &CFG);
+
+/// Whether \p CFG has a block that returns
+bool returns(const SortedVector<efa::BasicBlock> &CFG);
+
 class FunctionSummaryOracle {
 private:
   const model::Binary &Binary;
@@ -223,8 +230,18 @@ public:
                         FunctionSummary &&New,
                         bool IsTailCall);
 
-  bool registerLocalFunction(MetaAddress PC, FunctionSummary &&New);
+  /// How an analysis's clobbered registers join the recorded ones
+  enum class Clobbers {
+    /// Added to the recorded ones, as for any function
+    Merge,
+    /// Replace them: the function calls nothing and was analyzed knowing its
+    /// returns, so the analysis is exact
+    Exact,
+  };
 
+  bool registerLocalFunction(MetaAddress PC,
+                             FunctionSummary &&New,
+                             Clobbers How = Clobbers::Merge);
   bool registerDynamicFunction(llvm::StringRef Name, FunctionSummary &&New);
 
   void setDefault(FunctionSummary &&Summary) { Default = std::move(Summary); }

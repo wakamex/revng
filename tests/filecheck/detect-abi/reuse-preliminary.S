@@ -6,7 +6,9 @@
 # only then, because its address is used as a literal and no CFG covers it.
 # The second run reuses the preliminary analysis of the three functions the
 # first one analyzed, since nothing they read changed, analyzes `orphan`, and
-# produces the same model as when every function is analyzed again.
+# produces the same model as when every function is analyzed again. `orphan`
+# calls nothing, so its first analysis is followed at once by one that knows
+# its returns: two analyses.
 #
 # RUN: clang --target=x86_64-unknown-linux-gnu -nostdlib -static -Wl,--build-id=none -Wl,--strip-all -Wl,-T,%S/overlapping-indirect-branch.ld %s -o %t
 # RUN: env REVNG_OPTIONS=--trace=%t.trace %root/bin/revng quick analyze --analyses=parse-binary,detect-abi %t > %t.yml
@@ -23,7 +25,7 @@
 # MODEL: TypeDefinitions:
 #
 # REUSED: {{^}}3{{$}}
-# ANALYZED: {{^}}1{{$}}
+# ANALYZED: {{^}}2{{$}}
 
 .text
 .globl entry

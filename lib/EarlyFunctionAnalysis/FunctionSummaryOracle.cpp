@@ -131,8 +131,29 @@ bool FunctionSummaryOracle::registerCallSite(MetaAddress Function,
   }
 }
 
+bool callsAnything(const SortedVector<efa::BasicBlock> &CFG) {
+  // Only branches within the function and returns: a call, a tail call, a
+  // long jump or a jump to an unknown target runs code whose effects other
+  // summaries tell
+  using namespace efa::FunctionEdgeType;
+  for (const efa::BasicBlock &Block : CFG)
+    for (const auto &Edge : Block.Successors())
+      if (Edge->Type() != DirectBranch and Edge->Type() != Return)
+        return true;
+  return false;
+}
+
+bool returns(const SortedVector<efa::BasicBlock> &CFG) {
+  for (const efa::BasicBlock &Block : CFG)
+    for (const auto &Edge : Block.Successors())
+      if (Edge->Type() == efa::FunctionEdgeType::Return)
+        return true;
+  return false;
+}
+
 bool FunctionSummaryOracle::registerLocalFunction(MetaAddress PC,
-                                                  FunctionSummary &&New) {
+                                                  FunctionSummary &&New,
+                                                  Clobbers How) {
   revng_assert(PC.isValid());
 
   if (Log.isEnabled()) {
@@ -145,8 +166,27 @@ bool FunctionSummaryOracle::registerLocalFunction(MetaAddress PC,
   bool Changed = It == LocalFunctions.end();
   if (not Changed) {
     auto &Recorded = It->second;
-    Changed = not New.containedOrEqual(Recorded);
+    const auto NoReturn = model::FunctionAttribute::NoReturn;
+    CSVSet OldClobbers = Recorded.ClobberedRegisters;
+    bool OldNoReturn = Recorded.Attributes.contains(NoReturn);
+
+    std::optional<CSVSet> Joined;
+    if (How == Clobbers::Exact)
+      Joined = New.ClobberedRegisters;
+
+    // A function found to return, such as a caller of the stack probe once
+    // the probe is known to preserve rax, is no longer NoReturn
+    bool FoundReturn = not New.Attributes.contains(NoReturn)
+                       and returns(New.CFG);
+
     New.combine(Recorded);
+    if (Joined)
+      New.ClobberedRegisters = std::move(*Joined);
+    if (FoundReturn)
+      New.Attributes.erase(NoReturn);
+
+    Changed = New.ClobberedRegisters != OldClobbers
+              or New.Attributes.contains(NoReturn) != OldNoReturn;
     Recorded = std::move(New);
   } else {
     LocalFunctions.emplace(PC, std::move(New));

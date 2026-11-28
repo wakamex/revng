@@ -497,6 +497,7 @@ detect-abi/scratch-vector-register.S
 detect-abi/self-compare-idiom.S
 detect-abi/slot-callees-untouched-arguments.S
 detect-abi/stack-pointer-phi.S
+detect-abi/stack-probe-preserves-registers.S
 detect-abi/trace-progress.S
 detect-abi/trap-fallthrough.S
 detect-abi/trap-kinds.S

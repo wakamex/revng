@@ -343,6 +343,11 @@ private:
                                              revng::ConvergenceMonitor &C,
                                              unsigned Workers);
   FunctionSummary analyzeOrReuse(const MetaAddress &Entry);
+  FunctionSummary analyzeKnowingReturns(const MetaAddress &Entry,
+                                        PreliminaryAnalysisInputs *Inputs
+                                        = nullptr);
+  FunctionSummary knowingReturns(const MetaAddress &Entry,
+                                 FunctionSummary &&Result);
   void commitPreliminary(const BasicBlockNode *EntryNode,
                          FunctionSummary &&AnalysisResult,
                          revng::ConvergenceMonitor &Convergence,
@@ -597,6 +602,28 @@ void DetectABI::computeApproximateCallGraph() {
   }
 }
 
+/// Analyze the function at \p Entry. A function's first analysis has no CFG of
+/// its own to tell its returns from tail calls, so it clobbers at each return
+/// what a tail call would; one that calls nothing is analyzed again at once,
+/// knowing its returns, which tells exactly what it preserves.
+FunctionSummary
+DetectABI::analyzeKnowingReturns(const MetaAddress &Entry,
+                                 PreliminaryAnalysisInputs *Inputs) {
+  return knowingReturns(Entry, Analyzer.analyze(Entry, Inputs));
+}
+
+/// \p Result, or, if it is the first analysis of a function that calls
+/// nothing, the analysis of the function knowing the returns \p Result found
+FunctionSummary DetectABI::knowingReturns(const MetaAddress &Entry,
+                                          FunctionSummary &&Result) {
+  auto &CFG = Oracle.getLocalFunction(Entry).CFG;
+  if (CFG.empty() and not callsAnything(Result.CFG) and returns(Result.CFG)) {
+    CFG = Result.CFG;
+    return Analyzer.analyze(Entry);
+  }
+  return std::move(Result);
+}
+
 /// Analyze the function at \p Entry, unless its latest analysis read only
 /// answers that are still the same, in which case it would compute the same
 /// result again.
@@ -606,12 +633,12 @@ void DetectABI::computeApproximateCallGraph() {
 /// function again, mostly with the same answers.
 FunctionSummary DetectABI::analyzeOrReuse(const MetaAddress &Entry) {
   if (not ReusePreliminary)
-    return Analyzer.analyze(Entry);
+    return analyzeKnowingReturns(Entry);
 
   if (auto Previous = Analyses.reusable(Entry, Oracle, *Binary)) {
     llvm::Task Task(1, "Reuse the previous analysis");
     if (CheckReuse) {
-      FunctionSummary Fresh = Analyzer.analyze(Entry);
+      FunctionSummary Fresh = analyzeKnowingReturns(Entry);
       bool Equal = Fresh == *Previous;
       revng_log(ReuseLog,
                 "Checked the reuse of " << Entry.toString() << ": "
@@ -625,7 +652,7 @@ FunctionSummary DetectABI::analyzeOrReuse(const MetaAddress &Entry) {
 
   revng_log(ReuseLog, "Analyzing " << Entry.toString());
   PreliminaryAnalysisInputs Inputs = Analyses.newInputs();
-  FunctionSummary Result = Analyzer.analyze(Entry, &Inputs);
+  FunctionSummary Result = analyzeKnowingReturns(Entry, &Inputs);
   Analyses.record(Entry, std::move(Inputs), Result);
   return Result;
 }
@@ -669,8 +696,17 @@ void DetectABI::commitPreliminary(const BasicBlockNode *EntryNode,
     return;
   }
 
+  // A function that calls nothing was analyzed knowing its returns: what it
+  // clobbers is exact
+  using Clobbers = FunctionSummaryOracle::Clobbers;
+  Clobbers How = not callsAnything(AnalysisResult.CFG)
+                     and returns(AnalysisResult.CFG) ?
+                   Clobbers::Exact :
+                   Clobbers::Merge;
+
   bool Changed = Oracle.registerLocalFunction(EntryPointAddress,
-                                              std::move(AnalysisResult));
+                                              std::move(AnalysisResult),
+                                              How);
   Convergence.visit(EntryPointAddress.toString(),
                     summaryState(Oracle.getLocalFunction(EntryPointAddress)),
                     Changed);
@@ -796,9 +832,10 @@ void DetectABI::preliminaryFunctionAnalysisInParallel(BasicBlockQueue &Queue,
           or not Shipped->Inputs.stillHold(Entry, Oracle, *Binary))
         return false;
 
-      Result = Analyzer.finish(std::move(Shipped->Analysis),
-                               *Facts,
-                               &Shipped->Inputs);
+      Result = knowingReturns(Entry,
+                              Analyzer.finish(std::move(Shipped->Analysis),
+                                              *Facts,
+                                              &Shipped->Inputs));
       if (ReusePreliminary)
         Analyses.record(Entry, std::move(Shipped->Inputs), *Result);
     }
@@ -1542,9 +1579,25 @@ void DetectABI::finalizeModel() {
     recordRegisters(Summary.ABIResults.ReturnValuesRegisters,
                     Prototype.ReturnValues().batch_insert());
 
-    // Preserved registers
-    const auto &ClobberedRegisters = Summary.ClobberedRegisters;
-    auto PreservedRegisters = computePreservedRegisters(ClobberedRegisters);
+    // Preserved registers. A function's callers rely only on what the ABI
+    // says a callee preserves, except a function with no arguments and no
+    // return values that preserves more, such as the stack probe: it keeps its
+    // raw prototype. Every other prototype lists the ABI's, as a call site's
+    // does, so the two stay the same type.
+    auto PreservedRegisters = computePreservedRegisters(Summary
+                                                          .ClobberedRegisters);
+    if (not Prototype.Arguments().empty()
+        or not Prototype.ReturnValues().empty()) {
+      const auto &Default = Oracle.getDefault().ClobberedRegisters;
+      auto ABIPreserved = computePreservedRegisters(Default);
+      TrackingSortedVector<model::Register::Values> Kept;
+      auto Inserter = Kept.batch_insert();
+      for (model::Register::Values Register : PreservedRegisters)
+        if (ABIPreserved.contains(Register))
+          Inserter.insert(Register);
+      Inserter.commit();
+      PreservedRegisters = std::move(Kept);
+    }
     Prototype.PreservedRegisters() = std::move(PreservedRegisters);
 
     // Final stack offset
@@ -1592,9 +1645,21 @@ void DetectABI::finalizeModel() {
             // It's an indirect call for which we have now call site information
             auto It = SlotCallees.find({ Function->Entry(), Block.ID() });
             auto *Targets = It == SlotCallees.end() ? nullptr : &It->second;
-            auto Prototype = buildPrototypeForIndirectCall(Summary,
-                                                           Block,
-                                                           Targets);
+
+            // A call through a slot that can only hold one function calls it
+            // with its prototype: one built for the call site would differ
+            // from it at least in the registers the callee preserves, and the
+            // call, once direct, would cast the callee to it
+            model::UpcastableType Prototype;
+            if (Targets != nullptr and Targets->size() == 1) {
+              const auto *Callee = Binary->Functions().tryGet(*Targets->begin());
+              if (Callee != nullptr and not Callee->Prototype().isEmpty())
+                Prototype = Callee->Prototype().copy();
+            }
+            if (Prototype.isEmpty())
+              Prototype = buildPrototypeForIndirectCall(Summary,
+                                                        Block,
+                                                        Targets);
 
             // This analysis does not have the power to detect whether an
             // indirect call site is a tail call, noreturn or inline
