@@ -701,8 +701,26 @@ void CTokenEmitter::emitFloatingPointLiteral(llvm::APFloat Value,
   revng_assert(not IsEmittingComment,
                "Cannot emit tokens while an open CommentEmitter exists.");
 
+  // The fewest significant digits that read back as the same value, so 0.9
+  // prints as 0.9 rather than 0.90000000000000002
   llvm::SmallString<64> String;
   Value.toString(String);
+  for (unsigned Digits = 1; Digits < 40; ++Digits) {
+    llvm::SmallString<64> Shorter;
+    Value.toString(Shorter, Digits);
+    llvm::APFloat Back(Value.getSemantics());
+    auto Status = Back.convertFromString(Shorter,
+                                         llvm::APFloat::rmNearestTiesToEven);
+    if (Status and Back.bitwiseIsEqual(Value)) {
+      String = Shorter;
+      break;
+    }
+    llvm::consumeError(Status.takeError());
+  }
+
+  // An integral value printed as `2` would be an integer literal in C
+  if (String.find_first_of(".eE") == llvm::StringRef::npos)
+    String.append(".0");
 
   if (Suffix)
     String.append(getCFloatingPointLiteralSuffix(*Suffix));
