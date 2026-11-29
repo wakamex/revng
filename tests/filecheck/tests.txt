@@ -622,3 +622,4 @@ model/prototype-set-after-use.S
 model/sysv-float-arguments.S
 segment-references/c-strings-outside-code.S
 segment-references/c-strings-cut-short.S
+segment-references/read-only-constants.S

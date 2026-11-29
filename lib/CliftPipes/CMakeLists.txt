@@ -8,6 +8,7 @@ revng_add_analyses_library_internal(
   EmitC.cpp
   EmitCAsDirectory.cpp
   EmitCAsSingleFile.cpp
+  EmitReadOnlyConstants.cpp
   EmitStrings.cpp
   Headers.cpp
   ImportDataModel.cpp

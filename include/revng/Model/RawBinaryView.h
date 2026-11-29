@@ -68,6 +68,9 @@ public:
   /// The whole binary
   llvm::ArrayRef<uint8_t> data() const { return Data; }
 
+  /// The model the addresses refer to
+  const model::Binary &binary() const { return Binary; }
+
 public:
   std::optional<llvm::ArrayRef<uint8_t>> getByOffset(uint64_t Offset,
                                                      uint64_t Size) const;

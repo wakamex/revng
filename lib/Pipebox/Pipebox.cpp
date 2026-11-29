@@ -11,6 +11,7 @@
 #include "revng/CliftPipes/EmitC.h"
 #include "revng/CliftPipes/EmitCAsDirectory.h"
 #include "revng/CliftPipes/EmitCAsSingleFile.h"
+#include "revng/CliftPipes/EmitReadOnlyConstants.h"
 #include "revng/CliftPipes/EmitStrings.h"
 #include "revng/CliftPipes/Headers.h"
 #include "revng/CliftPipes/ImportDataModel.h"
@@ -112,6 +113,7 @@ REGISTER(FunctionPipeRun, EmitC);
 REGISTER(FunctionPipeRun, EmitFunctionPointers);
 REGISTER(FunctionPipeRun, EmitStringConstants);
 REGISTER(FunctionPipeRun, EmitStrings);
+REGISTER(FunctionPipeRun, EmitReadOnlyConstants);
 REGISTER(FunctionPipeRun, EnforceABI);
 REGISTER(FunctionPipeRun, ImportDescriptiveFunctionInfo);
 REGISTER(FunctionPipeRun, ImportFunctionDataModel);
