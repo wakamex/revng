@@ -21,6 +21,10 @@ from revng.support import get_root
 _native_libraries = [get_root() / "lib/librevngPipebox.so"]
 _module, _handles = import_pipebox(_native_libraries)
 
+# The binaries container holds the input files, which every process reads cheaply, so a pipe reading
+# it does not make the scheduler compute every object of the next savepoint at once
+_module.BinariesContainer.loads_whole_program = False
+
 _native_pipes: dict[str, type] = {}
 _native_analyses: dict[str, type] = {}
 

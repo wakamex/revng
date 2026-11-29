@@ -1218,3 +1218,45 @@ class TestNormalizedDependencies(unittest.TestCase):
                     provider._connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0],
                     0,
                 )
+
+
+def test_savepoint_after_reading_inputs_saves_only_the_request(model, storage_provider, monkeypatch):
+    # A root container holding inputs, such as the binaries, is read without loading the whole program
+    monkeypatch.setattr(RootDictContainer, "loads_whole_program", False, raising=False)
+    root: ContainerDeclaration = ContainerDeclaration("root", RootDictContainer)
+    split: ContainerDeclaration = ContainerDeclaration("split", ChildDictContainer)
+    copy: ContainerDeclaration = ContainerDeclaration("copy", ChildDictContainer)
+    declarations = [root, split, copy]
+    configuration: PipelineConfiguration = {}
+
+    begin_node = PipelineNode(SavePoint("begin", [root]))
+    split_node = begin_node.add_successor(PipelineNode(ToHigherKindPipe(), bindings=[root, split]))
+    saved_node = split_node.add_successor(PipelineNode(SavePoint("split", [split])))
+    copy_node = saved_node.add_successor(PipelineNode(SameKindPipe(), bindings=[split, copy]))
+    pipeline: Pipeline = Pipeline(set(declarations), begin_node)
+
+    container = RootDictContainer()
+    container.add_object(MyObjectID.root())
+    root_requests = Requests({root: ObjectSet(MyKind.ROOT, {MyObjectID.root()})})
+    SavepointScheduledTask(
+        begin_node, ReadOnlyModel(model), storage_provider, configuration,
+        (root_requests, root_requests),
+    ).run({root: container}, RunnerContext())
+
+    one = ObjectSet(MyKind.CHILD, {MyObjectID(MyKind.CHILD, "one")})
+    pipeline.schedule(
+        model=ReadOnlyModel(model),
+        target_node=copy_node,
+        requests=Requests({copy: one}),
+        configuration=configuration,
+        storage_provider=storage_provider,
+    ).run()
+
+    # Reading the inputs costs nothing per request, so the savepoint keeps only what was asked
+    location = ContainerLocation(
+        savepoint_id=mandatory(saved_node.savepoint_range).start,
+        container_id=split.name,
+        configuration_id=saved_node.configuration_id(configuration),
+    )
+    every_child = model.children(MyObjectID.root(), MyKind.CHILD)
+    assert set(storage_provider.has(location, ObjectSet(MyKind.CHILD, every_child))) == set(one)

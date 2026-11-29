@@ -513,7 +513,9 @@ class Pipeline:
     ) -> bool:
         """
         Whether producing `requests` at `savepoint` runs, before the previous savepoint, a pipe
-        that reads a container of the root kind.
+        that reads a container of the root kind whose type loads the whole program. Reading the
+        input files, as emit-strings does, does not count: filling for it would run every per-object
+        pipe between the savepoints on every object, in each process emitting a share of them.
         """
         if not any(len(requests.get(decl)) > 0 for decl in savepoint.argument_declarations):
             return False
@@ -528,6 +530,7 @@ class Pipeline:
             if runs and any(
                 argument.access != TaskArgumentAccess.WRITE
                 and decl.container_type.kind.parent() is None
+                and getattr(decl.container_type, "loads_whole_program", True)
                 and len(requests.get(decl)) > 0
                 for argument, decl in zip(node.task.arguments, node.bindings)
             ):

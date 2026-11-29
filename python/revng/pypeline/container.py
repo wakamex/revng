@@ -136,6 +136,11 @@ class Container(ABC):
     name: str
     kind: Kind
     compression: str
+    # Whether a pipe that reads this container, when it is of the root kind, pays a cost that does
+    # not depend on how many objects it is asked for, such as loading the whole lifted module. The
+    # scheduler then computes every object of the next savepoint at once (see
+    # Pipeline._computes_from_whole_program). A container holding only the input files reads cheaply.
+    loads_whole_program: bool = True
 
     def __init__(self):
         """
