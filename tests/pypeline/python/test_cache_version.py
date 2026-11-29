@@ -6,7 +6,10 @@ from __future__ import annotations
 
 import runpy
 import shutil
+import sqlite3
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -240,3 +243,21 @@ def test_pipeline_change_without_stored_nodes_prunes_all(tmp_path: Path):
     provider = open_with_nodes(tmp_path, "p2", pipeline_nodes())
     assert stored(provider, 1, "a") is None
     assert stored(provider, 2, "b") is None
+
+
+def test_a_write_waits_for_another_process_writing(tmp_path: Path):
+    """Emission processes working on different functions of one project share its database. A write that finds
+    another connection's write transaction open waits for it, here longer than sqlite's default 5 s timeout, rather
+    than failing with "database is locked"."""
+    model_path = tmp_path / "model.yml"
+    model_path.touch()
+    provider = LocalStorageProvider(tmp_path / "cache.sqlite", model_path, tmp_path, "pipeline")
+    other = sqlite3.connect(tmp_path / "cache.sqlite", autocommit=True, check_same_thread=False)
+    other.execute("BEGIN IMMEDIATE")
+    release = threading.Timer(7, lambda: other.execute("COMMIT"))
+    release.start()
+    started = time.monotonic()
+    store_root(provider)
+    assert time.monotonic() - started >= 6
+    assert provider.has(LOCATION, [ROOT]) == [ROOT]
+    release.join()

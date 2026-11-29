@@ -257,6 +257,11 @@ RETURNING object_id, container_id, savepoint_id, configuration_hash;
 
 
 class CursorWrapper:
+    """One transaction, which takes the write lock when it begins. Several processes, such as emission processes
+    working on different functions of one project, can then share the database: a transaction that read first and
+    wrote later could find that another process had written in between and fail with "database is locked", whereas
+    an immediate one waits for the lock, up to the connection's timeout."""
+
     def __init__(self, connection: sqlite3.Connection):
         self.connection = connection
         self.cursor: sqlite3.Cursor | None = None
@@ -264,15 +269,14 @@ class CursorWrapper:
     def __enter__(self) -> sqlite3.Cursor:
         assert self.cursor is None
         self.cursor = self.connection.cursor()
+        self.cursor.execute("BEGIN IMMEDIATE")
         return self.cursor
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         assert self.cursor is not None
-        if exc_type is not None:
-            self.connection.rollback()
-        else:
-            self.connection.commit()
+        self.cursor.execute("ROLLBACK" if exc_type is not None else "COMMIT")
         self.cursor.close()
+        self.cursor = None
         return False
 
 
@@ -492,7 +496,8 @@ class LocalStorageProvider(StorageProvider):
         self._cache_dir = cache_dir
         self._model_type = get_singleton(Model)  # type: ignore[type-abstract]
 
-        self._connection = sqlite3.connect(db_path, autocommit=False)
+        # Transactions are CursorWrapper's, each waiting up to 10 minutes for another process's to end
+        self._connection = sqlite3.connect(db_path, autocommit=True, timeout=600)
         self._init_tables()
         self.epoch = self._get_epoch()
 
