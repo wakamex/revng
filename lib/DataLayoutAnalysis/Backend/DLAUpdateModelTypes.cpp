@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <map>
+#include <set>
 #include <string>
 #include <utility>
 
@@ -26,6 +28,7 @@
 #include "revng/ADT/RecursiveCoroutine.h"
 #include "revng/DataLayoutAnalysis/DLATypeSystem.h"
 #include "revng/LocalVariables/LocalVariableHelpers.h"
+#include "revng/Model/ABI/Definition.h"
 #include "revng/Model/Binary.h"
 #include "revng/Model/FunctionTags.h"
 #include "revng/Model/IRHelpers.h"
@@ -34,6 +37,7 @@
 #include "revng/Support/IRHelpers.h"
 
 #include "../FuncOrCallInst.h"
+#include "../ThisClasses.h"
 #include "DLAMakeModelTypes.h"
 
 using namespace model;
@@ -704,6 +708,62 @@ static bool updateStackFrameType(model::Function &ModelFunc,
   return Updated;
 }
 
+/// The struct \p Prototype's first argument points to, if any
+static model::StructDefinition *
+firstArgumentStruct(model::Binary &Model, model::TypeDefinition &Prototype) {
+  model::Type *Type = nullptr;
+  if (auto *CABI = llvm::dyn_cast<model::CABIFunctionDefinition>(&Prototype)) {
+    if (not CABI->Arguments().empty())
+      Type = CABI->Arguments().begin()->Type().get();
+  } else if (auto *
+               Raw = llvm::dyn_cast<model::RawFunctionDefinition>(&Prototype)) {
+    const auto &Registers = abi::Definition::get(Model.DefaultABI())
+                              .GeneralPurposeArgumentRegisters();
+    if (not Registers.empty())
+      if (auto It = Raw->Arguments().find(Registers.front());
+          It != Raw->Arguments().end())
+        Type = It->Type().get();
+  }
+  if (not Type or not Type->isPointer())
+    return nullptr;
+  return Type->getPointee().getStruct();
+}
+
+/// \p Class as a C identifier
+static std::string identifier(llvm::StringRef Class) {
+  std::string Result;
+  for (char C : Class)
+    Result += llvm::isAlnum(C) ? C : '_';
+  if (Result.empty() or llvm::isDigit(Result.front()))
+    Result.insert(0, "_");
+  return Result;
+}
+
+/// Name each unnamed struct after the one class whose functions' first
+/// arguments point to it, unless another name in the model has that name
+static void
+nameClassStructs(model::Binary &Model,
+                 const std::map<uint64_t,
+                                std::pair<model::StructDefinition *,
+                                          std::set<std::string>>> &Structs) {
+  std::set<std::string> Taken;
+  for (const auto &Definition : Model.TypeDefinitions())
+    Taken.insert(Definition->Name());
+  for (const model::Function &Function : Model.Functions())
+    Taken.insert(Function.Name());
+  for (const auto &[ID, Entry] : Structs) {
+    const auto &[Struct, Classes] = Entry;
+    if (Classes.size() != 1 or not Struct->Name().empty())
+      continue;
+    std::string Name = identifier(*Classes.begin());
+    if (not Taken.insert(Name).second) {
+      revng_log(Log, "Not naming a struct " << Name << ": taken");
+      continue;
+    }
+    Struct->Name() = Name;
+  }
+}
+
 bool dla::updateFuncSignatures(const llvm::Module &M,
                                TupleTree<model::Binary> &Model,
                                const TypeMapT &TypeMap) {
@@ -713,6 +773,12 @@ bool dla::updateFuncSignatures(const llvm::Module &M,
     revng_assert(Model->verify());
 
   bool Updated = false;
+  const auto &Classes = dla::thisClasses();
+  // The classes of each struct, by the struct's ID, so naming does not
+  // depend on where structs are in memory
+  std::map<uint64_t,
+           std::pair<model::StructDefinition *, std::set<std::string>>>
+    ClassStructs;
 
   for (const auto &LLVMFunc : M.functions()) {
     // Update the function's prototype
@@ -724,6 +790,13 @@ bool dla::updateFuncSignatures(const llvm::Module &M,
 
     revng_log(Log, "Updating prototype of function " << getName(&LLVMFunc));
     Updated |= updatePrototype(*Model, ModelPrototype, &LLVMFunc, TypeMap);
+    if (auto It = Classes.find(ModelFunc->Entry().address());
+        It != Classes.end())
+      if (auto *Struct = firstArgumentStruct(*Model, ModelPrototype)) {
+        auto &Entry = ClassStructs[Struct->ID()];
+        Entry.first = Struct;
+        Entry.second.insert(It->second);
+      }
     Updated |= updateStackFrameType(*ModelFunc, LLVMFunc, TypeMap, *Model);
 
     // Update prototypes associated to indirect calls, if any are found
@@ -736,6 +809,8 @@ bool dla::updateFuncSignatures(const llvm::Module &M,
         }
       }
   }
+
+  nameClassStructs(*Model, ClassStructs);
 
   if (ModelLog.isEnabled())
     Model->dump("model-after-func-update.yaml");

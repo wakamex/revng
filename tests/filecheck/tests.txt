@@ -481,6 +481,7 @@ clift/unique-fallthrough-branch-hoisting/hoist-else.mlir
 clift/unique-fallthrough-branch-hoisting/hoist-then.mlir
 clifter/call-site-prototype-integer-sizes.S
 data-layout/float-fields.S
+data-layout/this-classes.S
 detect-abi/call-ends-function.S
 detect-abi/compared-call-argument.S
 detect-abi/direct-tail-call-returns.S

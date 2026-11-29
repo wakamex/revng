@@ -7,9 +7,11 @@
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/Value.h"
+#include "llvm/Support/MemoryBuffer.h"
 
 #include "revng/ABI/ModelHelpers.h"
 #include "revng/DataLayoutAnalysis/DLATypeSystem.h"
+#include "revng/Model/ABI/Definition.h"
 #include "revng/Model/Binary.h"
 #include "revng/Model/FunctionTags.h"
 #include "revng/Model/IRHelpers.h"
@@ -19,6 +21,7 @@
 #include "revng/Support/IRHelpers.h"
 
 #include "../FuncOrCallInst.h"
+#include "../ThisClasses.h"
 #include "DLATypeSystemBuilder.h"
 
 static Logger NoPrototypeLog("dla-inter-call-without-prototype");
@@ -27,6 +30,66 @@ using namespace dla;
 using namespace llvm;
 
 using TSBuilder = DLATypeSystemLLVMBuilder;
+
+static cl::opt<std::string> ThisClasses("dla-this-classes",
+                                        cl::desc("A file of lines `0xADDRESS "
+                                                 "CLASS`: functions whose "
+                                                 "first argument points to an "
+                                                 "object of CLASS, such as "
+                                                 "the methods in a C++ class's "
+                                                 "virtual table. The "
+                                                 "first arguments of a class's "
+                                                 "functions get one type."),
+                                        cl::init(""));
+
+static Logger ThisLog("dla-this-classes");
+
+const std::map<uint64_t, std::string> &dla::thisClasses() {
+  static const std::map<uint64_t, std::string> Classes = [] {
+    std::map<uint64_t, std::string> Result;
+    if (ThisClasses.empty())
+      return Result;
+    auto Buffer = llvm::MemoryBuffer::getFile(ThisClasses);
+    revng_check(Buffer, "cannot read -dla-this-classes");
+    llvm::SmallVector<llvm::StringRef, 0> Lines;
+    (*Buffer)->getBuffer().split(Lines, '\n', -1, false);
+    for (llvm::StringRef Line : Lines) {
+      auto [Address,
+            Class] = Line.trim().split(Line.contains('\t') ? '\t' : ' ');
+      uint64_t Value = 0;
+      revng_check(not Address.getAsInteger(0, Value) and not Class.empty(),
+                  "a -dla-this-classes line is not `0xADDRESS CLASS`");
+      Result[Value] = Class.trim().str();
+    }
+    return Result;
+  }();
+  return Classes;
+}
+
+/// The class -dla-this-classes gives \p F's argument number \p ArgIndex, if
+/// it is the first argument of the default ABI
+static const std::string *thisClass(const model::Binary &Model,
+                                    const Function &F,
+                                    const model::TypeDefinition &Prototype,
+                                    unsigned ArgIndex) {
+  const auto &Classes = dla::thisClasses();
+  if (Classes.empty() or not FunctionTags::Isolated.isTagOf(&F))
+    return nullptr;
+  const model::Function *ModelFunction = llvmToModelFunction(Model, F);
+  auto It = Classes.find(ModelFunction->Entry().address());
+  if (It == Classes.end())
+    return nullptr;
+  if (const auto *CABI = dyn_cast<model::CABIFunctionDefinition>(&Prototype))
+    return ArgIndex == 0 ? &It->second : nullptr;
+  const auto *Raw = cast<model::RawFunctionDefinition>(&Prototype);
+  const auto Arguments = Raw->orderedArguments();
+  const auto &Registers = abi::Definition::get(Model.DefaultABI())
+                            .GeneralPurposeArgumentRegisters();
+  if (ArgIndex >= Arguments.size() or Registers.empty()
+      or Arguments[ArgIndex]->Location() != Registers.front())
+    return nullptr;
+  return &It->second;
+}
 
 void TSBuilder::initializeSegments(SegmentNodeMapT &Segments) {
   for (const model::Segment &S : Model.Segments()) {
@@ -167,6 +230,20 @@ bool TSBuilder::createInterproceduralTypes(llvm::Module &M,
           }
         }
       }
+
+      // Connect the first arguments of functions of the same class
+      if (NewFunction)
+        if (const std::string *Class = thisClass(Model,
+                                                 F,
+                                                 *Prototype,
+                                                 ArgIndex)) {
+          auto [Other, New] = ClassArguments.try_emplace(*Class, ArgNode);
+          revng_log(ThisLog,
+                    F.getName() << " argument " << ArgIndex << " is a "
+                                << *Class << (New ? ", the first" : ""));
+          if (not New)
+            TS.addEqualityLink(ArgNode, Other->second);
+        }
 
       // Connect arguments of declarations referring to the same function.
       if (not SameFunction.isNull()) {

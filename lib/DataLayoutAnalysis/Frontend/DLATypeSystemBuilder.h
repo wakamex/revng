@@ -4,6 +4,7 @@
 // This file is distributed under the MIT License. See LICENSE.md for details.
 //
 
+#include <map>
 #include <ranges>
 #include <string>
 
@@ -157,6 +158,10 @@ private:
   /// signature alone does not identify a shared object layout.
   FunctionsMapT VisitedFunctions;
 
+  /// The first argument of each -dla-this-classes class's first function seen,
+  /// across modules
+  std::map<std::string, LayoutTypeSystemNode *> ClassArguments;
+
 private:
   LayoutTypeSystemNode *getLayoutType(const llvm::Value *V, unsigned Id);
 
@@ -275,6 +280,7 @@ public:
     createValuesList();
     VisitedValues.clear();
     VisitedFunctions.clear();
+    ClassArguments.clear();
     FunctionsByEntry.clear();
     LoadedFunctions.clear();
   }
