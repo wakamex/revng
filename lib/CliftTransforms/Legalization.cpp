@@ -568,6 +568,10 @@ static mlir::Type getOperationType(ImmediateOp Immediate) {
   return Immediate.getType();
 }
 
+static mlir::Type getOperationType(FImmediateOp Immediate) {
+  return Immediate.getType();
+}
+
 static mlir::Type getOperationType(BoolExtendOp Extend) {
   return Extend.getType();
 }
