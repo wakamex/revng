@@ -436,6 +436,7 @@ branches:
         arguments: [llvm-functions]
         configuration:
           passes:
+            - float-flag-comparisons
             - exit-ssa
             - arithmetic-to-gep
             - extractvalue-to-gep

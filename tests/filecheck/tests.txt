@@ -482,6 +482,7 @@ clift/types/union-with-pointer-recursion.mlir
 clift/unique-fallthrough-branch-hoisting/hoist-else.mlir
 clift/unique-fallthrough-branch-hoisting/hoist-then.mlir
 clifter/call-site-prototype-integer-sizes.S
+clifter/float-comparison-flags.S
 data-layout/float-fields.S
 data-layout/this-classes.S
 detect-abi/call-ends-function.S
