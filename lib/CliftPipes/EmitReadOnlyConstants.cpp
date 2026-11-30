@@ -231,6 +231,20 @@ public:
       return mlir::success();
     }
 
+    // A pointer read as an integer, as from a table of pointers: a null one
+    // becomes a null pointer, and any other stays a read, being an address
+    if (Read->hasOneUse())
+      if (auto Cast = mlir::dyn_cast<BitCastOp>(*Read->user_begin()))
+        if (unwrapped_isa<PointerType>(Cast.getType())) {
+          if (not Bits.isZero())
+            return mlir::failure();
+          Rewriter.setInsertionPoint(Cast);
+          revng_log(Log, "Null pointer at " << Address.toString());
+          Rewriter.replaceOpWithNewOp<NullOp>(Cast, Cast.getType());
+          Rewriter.eraseOp(Read);
+          return mlir::success();
+        }
+
     uint64_t
       PointerSize = model::Architecture::getPointerSize(Binary.Architecture());
     if (Size == PointerSize and isSegmentAddress(Binary, Raw))
