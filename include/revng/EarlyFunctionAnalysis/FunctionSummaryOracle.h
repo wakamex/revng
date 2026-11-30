@@ -169,6 +169,11 @@ private:
   /// Local functions
   std::map<MetaAddress, FunctionSummary> LocalFunctions;
 
+  /// Local functions found to return after being NoReturn, which stay
+  /// returning: a recursive function whose returns depend on its own summary
+  /// would otherwise alternate between the two forever
+  std::set<MetaAddress> FoundReturning;
+
   /// Dynamic functions
   std::map<std::string, FunctionSummary> DynamicFunctions;
 

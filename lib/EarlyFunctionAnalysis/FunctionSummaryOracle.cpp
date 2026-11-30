@@ -175,14 +175,16 @@ bool FunctionSummaryOracle::registerLocalFunction(MetaAddress PC,
       Joined = New.ClobberedRegisters;
 
     // A function found to return, such as a caller of the stack probe once
-    // the probe is known to preserve rax, is no longer NoReturn
-    bool FoundReturn = not New.Attributes.contains(NoReturn)
-                       and returns(New.CFG);
+    // the probe is known to preserve rax, is no longer NoReturn, and does not
+    // become NoReturn again, so that the summaries keep moving one way
+    if (not New.Attributes.contains(NoReturn) and returns(New.CFG)
+        and OldNoReturn)
+      FoundReturning.insert(PC);
 
     New.combine(Recorded);
     if (Joined)
       New.ClobberedRegisters = std::move(*Joined);
-    if (FoundReturn)
+    if (FoundReturning.contains(PC))
       New.Attributes.erase(NoReturn);
 
     Changed = New.ClobberedRegisters != OldClobbers
