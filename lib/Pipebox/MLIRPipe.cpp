@@ -107,6 +107,8 @@ static std::string getPassOpName(const mlir::PassInfo &Info) {
 }
 
 static Logger FailureLog("mlir-pipe-failure");
+// Prints each function after every pass that changes it
+static Logger IRLog("mlir-pipe-ir");
 
 namespace revng::pypeline::pipes {
 
@@ -200,6 +202,18 @@ PureMLIRPassesPipe::makePassManager(mlir::MLIRContext *Context) const {
                                                              ErrorHandler);
     revng_check(R.succeeded());
   }
+
+  if (IRLog.isEnabled()) {
+    // IR printing needs the passes on one thread
+    Context->disableMultithreading();
+    PM->enableIRPrinting([](mlir::Pass *, mlir::Operation *) { return false; },
+                         [](mlir::Pass *, mlir::Operation *) { return true; },
+                         /*printModuleScope=*/false,
+                         /*printAfterOnlyOnChange=*/true,
+                         /*printAfterOnlyOnFailure=*/false,
+                         llvm::errs());
+  }
+
   return PM;
 }
 
