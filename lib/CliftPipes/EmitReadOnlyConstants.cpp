@@ -186,13 +186,24 @@ public:
       return mlir::failure();
 
     MetaAddress Address = constantObject(Read.getResult());
-    if (not Address.isValid() or not BinaryView.isReadOnly(Address, Size)
-        or BinaryView.isInRelro(Address, Size) or not onlyRead(Read))
+    if (not Address.isValid())
       return mlir::failure();
+    // A read at a fixed place that is not folded says why
+    auto Reject = [&](llvm::StringRef Why) {
+      revng_log(Log, "Not folding the read at " << Address.toString() << ": "
+                                                 << Why);
+      return mlir::failure();
+    };
+    if (not BinaryView.isReadOnly(Address, Size))
+      return Reject("not in a read-only segment");
+    if (BinaryView.isInRelro(Address, Size))
+      return Reject("in a RELRO range");
+    if (not onlyRead(Read))
+      return Reject("written or its address taken");
 
     auto Bytes = BinaryView.getByAddress(Address, Size);
     if (not Bytes or Bytes->size() != Size)
-      return mlir::failure();
+      return Reject("no bytes in the file");
     uint64_t Raw = 0;
     for (uint64_t I = 0; I < Size; ++I)
       Raw |= static_cast<uint64_t>((*Bytes)[I]) << (8 * I);
@@ -214,7 +225,7 @@ public:
             Rewriter.eraseOp(Read);
             return mlir::success();
           }
-          return mlir::failure();
+          return Reject("not a finite float");
         }
 
     Rewriter.setInsertionPoint(Read);
@@ -225,7 +236,7 @@ public:
                                       removeConst(Float),
                                       Value);
       if (not Literal)
-        return mlir::failure();
+        return Reject("not a finite float");
       revng_log(Log, "Float constant at " << Address.toString());
       Rewriter.replaceOp(Read, Literal);
       return mlir::success();
@@ -237,7 +248,7 @@ public:
       if (auto Cast = mlir::dyn_cast<BitCastOp>(*Read->user_begin()))
         if (unwrapped_isa<PointerType>(Cast.getType())) {
           if (not Bits.isZero())
-            return mlir::failure();
+            return Reject("a pointer");
           Rewriter.setInsertionPoint(Cast);
           revng_log(Log, "Null pointer at " << Address.toString());
           Rewriter.replaceOpWithNewOp<NullOp>(Cast, Cast.getType());
@@ -248,7 +259,7 @@ public:
     uint64_t
       PointerSize = model::Architecture::getPointerSize(Binary.Architecture());
     if (Size == PointerSize and isSegmentAddress(Binary, Raw))
-      return mlir::failure();
+      return Reject("an address in a segment");
 
     revng_log(Log, "Integer constant at " << Address.toString());
     Rewriter.replaceOpWithNewOp<ImmediateOp>(Read, removeConst(Integer), Bits);
