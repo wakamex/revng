@@ -45,6 +45,7 @@ clift/backend/switch.mlir
 clift/backend/ternary.mlir
 clift/backend/types.mlir
 clift/backend/while.mlir
+clift/boolean-cast-elimination/float.mlir
 clift/c-legalization/add-i16.mlir
 clift/c-legalization/cast-odd-width.mlir
 clift/c-legalization/float-to-integer.mlir

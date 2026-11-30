@@ -49,6 +49,25 @@ static mlir::Value makeZeroImmediate(mlir::PatternRewriter &Rewriter,
   return Value;
 }
 
+/// A float zero of \p Type, as a literal of its float type converted to it
+/// when \p Type is a typedef of that type
+static mlir::Value makeFloatZero(mlir::PatternRewriter &Rewriter,
+                                 mlir::Operation *Test,
+                                 mlir::Type Type) {
+  auto Float = clift::unwrapped_cast<FloatType>(Type);
+  Float = mlir::cast<FloatType>(removeConst(Float));
+  mlir::Value Value = createFloatLiteral(Rewriter,
+                                         Test->getLoc(),
+                                         Float,
+                                         llvm::APFloat::getZero(Float
+                                                                  .getFloatSemantics()));
+  if (not equivalent(Float, Type))
+    Value = Rewriter.create<ImplicitCastOp>(Test->getLoc(),
+                                            removeConst(Type),
+                                            Value);
+  return Value;
+}
+
 #include "revng/CliftTransforms/BooleanCastElimination.h.inc"
 
 } // namespace boolean_cast_elimination

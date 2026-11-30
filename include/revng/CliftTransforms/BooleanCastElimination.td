@@ -36,6 +36,15 @@ def TestPointerPattern
 // implicit.
 
 // (int) x != y -> x != y
+// `if (f)` is `f != 0.0` in C, which is true for a NaN too
+def TestFloatPattern
+  : Pat<(Clift_TestOp:$res $arg),
+        (Clift_FCmpNeOp $arg,
+                        (NativeCodeCall<[{ makeFloatZero($_builder,
+                                                         $0.getDefiningOp(),
+                                                         $1.getType()); }]> $res, $arg)),
+        [(Clift_AnyFloatingPointType $arg), (NotDefinedByIntrinsic $res)]>;
+
 def IntExtendCmpNe
   : Pat<(Clift_BoolExtendOp:$res (Clift_CmpNeOp:$cmp $lhs, $rhs)),
         (Clift_ImplicitCastOp $cmp),
