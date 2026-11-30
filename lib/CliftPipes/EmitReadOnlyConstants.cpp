@@ -38,7 +38,11 @@ static MetaAddress constantObject(mlir::Value Object) {
     return MetaAddress::invalid();
 
   if (auto E = mlir::dyn_cast<UseOp>(Op)) {
-    auto Global = mlir::cast<GlobalVariableOp>(E.getUsedGlobal());
+    // A function is used too, as the target of a function pointer
+    auto Global = mlir::dyn_cast<GlobalVariableOp>(E.getUsedGlobal()
+                                                     .getOperation());
+    if (not Global)
+      return MetaAddress::invalid();
     auto Location = pipeline::locationFromString(revng::ranks::Segment,
                                                  Global.getHandle());
     if (not Location)
