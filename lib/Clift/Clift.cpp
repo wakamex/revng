@@ -1167,6 +1167,29 @@ static std::pair<size_t, size_t> getNumLabelUsers(MakeLabelOp Op) {
   return { Assignments, Jumps };
 }
 
+/// An assignment of a local variable or a parameter to itself does nothing:
+/// out of SSA, the copy of a value into a variable that already holds it reads
+/// `var_0 = var_0;` once type refinement has removed the cast between them.
+mlir::LogicalResult
+ExpressionStatementOp::canonicalize(ExpressionStatementOp Op,
+                                    mlir::PatternRewriter &Rewriter) {
+  auto Yield = getExpressionYieldOp(Op.getExpression());
+  if (not Yield)
+    return mlir::failure();
+
+  auto Assignment = Yield.getValue().getDefiningOp<AssignOp>();
+  if (not Assignment or Assignment.getLhs() != Assignment.getRhs())
+    return mlir::failure();
+
+  mlir::Value Target = Assignment.getLhs();
+  if (not Target.getDefiningOp<LocalVariableOp>()
+      and not mlir::isa<mlir::BlockArgument>(Target))
+    return mlir::failure();
+
+  Rewriter.eraseOp(Op);
+  return mlir::success();
+}
+
 mlir::LogicalResult MakeLabelOp::canonicalize(MakeLabelOp Op,
                                               mlir::PatternRewriter &Rewriter) {
   const auto [Assignments, Jumps] = getNumLabelUsers(Op);

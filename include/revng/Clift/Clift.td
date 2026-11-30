@@ -460,6 +460,8 @@ def Clift_ExpressionStatementOp
   let assemblyFormat = [{
     $expression attr-dict-with-keyword
   }];
+
+  let hasCanonicalizeMethod = 1;
 }
 
 def Clift_ForOp
