@@ -29,14 +29,14 @@ using namespace llvm;
 // the C read `(lookup_comis_eflags(float64_compare_quiet(a, b) + 1) & 0x41)`
 // for `a > b`.
 //
-// This pass replaces each integer comparison that depends on one such result
-// alone with the comparison of the two floats it amounts to: it evaluates the
-// integer comparison for each of the four outcomes, and builds the set of
-// outcomes for which it holds from softfloat's lt, le, eq_quiet and
-// unordered_quiet, which later become C's `<`, `<=` and `==`. Each set is
-// exact, unordered operands included. The comparison call goes away with its
-// last use, dropping the floating point exception flags it sets, which the C
-// does not show.
+// This pass evaluates each integer value computed from one such result alone
+// for each of the four outcomes. A value that takes at most two values, such as
+// a test of the flags or the carry flag shifted into a sign bit, becomes the
+// comparison of the two floats that tells them apart, or a select on it. The
+// comparison is built from softfloat's lt, le, eq_quiet and unordered_quiet,
+// which later become C's `<`, `<=` and `==`, and it is exact, unordered operands
+// included. The comparison call goes away with its last use, dropping the
+// floating point exception flags it sets, which the C does not show.
 
 namespace {
 
@@ -66,15 +66,13 @@ std::optional<llvm::StringRef> comparisonPrefix(const Value *V) {
 }
 
 // The value of an integer expression for one outcome of its single three-way
-// comparison, collecting the instructions it reads
+// comparison
 class Evaluator {
   CallInst *Comparison = nullptr;
-  SetVector<Instruction *> Cone;
   DenseMap<Value *, std::optional<APInt>> Known[4];
 
 public:
   CallInst *comparison() const { return Comparison; }
-  const SetVector<Instruction *> &cone() const { return Cone; }
 
   std::optional<APInt> evaluate(Value *V, Outcome O) {
     if (not V->getType()->isIntegerTy())
@@ -114,7 +112,6 @@ private:
       auto Index = evaluate(Call->getArgOperand(0), O);
       if (not Index or Index->getZExtValue() >= std::size(ComisFlags))
         return std::nullopt;
-      Cone.insert(I);
       return APInt(I->getType()->getIntegerBitWidth(),
                    ComisFlags[Index->getZExtValue()]);
     }
@@ -126,7 +123,6 @@ private:
       if (not Operand)
         return std::nullopt;
       unsigned Width = Cast->getType()->getIntegerBitWidth();
-      Cone.insert(I);
       switch (Cast->getOpcode()) {
       case Instruction::Trunc:
         return Operand->trunc(Width);
@@ -144,7 +140,6 @@ private:
       auto R = evaluate(Binary->getOperand(1), O);
       if (not L or not R)
         return std::nullopt;
-      Cone.insert(I);
       unsigned Width = L->getBitWidth();
       switch (Binary->getOpcode()) {
       case Instruction::Add:
@@ -173,7 +168,6 @@ private:
       auto R = evaluate(Compare->getOperand(1), O);
       if (not L or not R)
         return std::nullopt;
-      Cone.insert(I);
       return APInt(1, ICmpInst::compare(*L, *R, Compare->getPredicate()));
     }
 
@@ -191,7 +185,6 @@ private:
                                             Select->getTrueValue(),
                        O))
         return std::nullopt;
-      Cone.insert(I);
       return Result;
     }
 
@@ -244,6 +237,20 @@ Value *comparisonFor(IRBuilder<> &Builder,
 
   constexpr unsigned L = 1 << Less, E = 1 << Equal, G = 1 << Greater;
   constexpr unsigned U = 1 << Unordered;
+
+  // A value compared with itself is equal to it unless it is a NaN
+  if (A == B) {
+    switch (Set & (E | U)) {
+    case 0:
+      return Builder.getFalse();
+    case E:
+      return P("eq_quiet", A, A);
+    case U:
+      return Builder.CreateNot(P("eq_quiet", A, A));
+    default:
+      return Builder.getTrue();
+    }
+  }
 
   // A set holding no ordered outcome
   if ((Set & ~U) == 0)
@@ -306,50 +313,125 @@ static RegisterPass<FloatFlagComparisonsPass>
     false,
     false);
 
+// The instructions that read Comparison's result, directly or through others,
+// as long as they are of a kind the Evaluator reads
+static SetVector<Instruction *> readers(CallInst *Comparison) {
+  SetVector<Instruction *> Result;
+  SmallVector<Instruction *, 16> Worklist{ Comparison };
+  while (not Worklist.empty()) {
+    for (User *U : Worklist.pop_back_val()->users()) {
+      auto *I = dyn_cast<Instruction>(U);
+      if (not I or not I->getType()->isIntegerTy())
+        continue;
+      bool Readable = isa<CastInst, BinaryOperator, ICmpInst, SelectInst>(I);
+      if (auto *Call = dyn_cast<CallInst>(I))
+        if (const Function *Callee = getCallee(Call))
+          Readable = Callee->getName() == ComisLookup;
+      if (Readable and Result.insert(I))
+        Worklist.push_back(I);
+    }
+  }
+  return Result;
+}
+
 bool FloatFlagComparisonsPass::runOnFunction(Function &F) {
   struct Replacement {
-    ICmpInst *Compare;
+    Instruction *Value;
     CallInst *Comparison;
+    // The outcomes for which the value is High, and Low for the others
     unsigned Set;
+    APInt High;
+    APInt Low;
   };
 
-  // Decide every replacement before changing anything, as one comparison can
-  // read another
+  SmallVector<CallInst *, 8> Comparisons;
+  for (Instruction &I : instructions(F))
+    if (comparisonPrefix(&I))
+      Comparisons.push_back(cast<CallInst>(&I));
+
+  // Decide every replacement before changing anything
   SmallVector<Replacement, 8> Replacements;
   SetVector<Instruction *> Dead;
-  for (Instruction &I : instructions(F)) {
-    auto *Compare = dyn_cast<ICmpInst>(&I);
-    if (not Compare)
-      continue;
-
+  for (CallInst *Comparison : Comparisons) {
     Evaluator Evaluation;
-    unsigned Set = 0;
-    bool Readable = true;
-    for (Outcome O : { Less, Equal, Greater, Unordered }) {
-      auto Value = Evaluation.evaluate(Compare, O);
-      if (not Value) {
-        Readable = false;
-        break;
+    DenseMap<Instruction *, SmallVector<APInt, 4>> Values;
+    for (Instruction *I : readers(Comparison)) {
+      SmallVector<APInt, 4> PerOutcome;
+      for (Outcome O : { Less, Equal, Greater, Unordered }) {
+        auto Value = Evaluation.evaluate(I, O);
+        if (not Value)
+          break;
+        PerOutcome.push_back(*Value);
       }
-      if (Value->isOne())
-        Set |= 1 << O;
+      if (PerOutcome.size() == 4 and Evaluation.comparison() == Comparison)
+        Values[I] = std::move(PerOutcome);
     }
-    if (not Readable or not Evaluation.comparison())
-      continue;
 
-    Replacements.push_back({ Compare, Evaluation.comparison(), Set });
-    Dead.insert(Evaluation.cone().begin(), Evaluation.cone().end());
-    Dead.insert(Evaluation.comparison());
+    for (auto &[I, PerOutcome] : Values) {
+      Dead.insert(I);
+
+      // Only a value read by something else needs replacing
+      if (llvm::all_of(I->users(), [&](User *U) {
+            auto *Reader = dyn_cast<Instruction>(U);
+            return Reader and Values.count(Reader);
+          }))
+        continue;
+
+      // A value with two values is High where the first outcome's differs,
+      // and with one, High nowhere
+      APInt Low = PerOutcome[Less];
+      unsigned Set = 0;
+      std::optional<APInt> High;
+      bool TwoAtMost = true;
+      for (Outcome O : { Less, Equal, Greater, Unordered }) {
+        if (PerOutcome[O] == Low)
+          continue;
+        if (High and *High != PerOutcome[O])
+          TwoAtMost = false;
+        High = PerOutcome[O];
+        Set |= 1 << O;
+      }
+      if (not TwoAtMost)
+        continue;
+
+      // A value that is 0 or 1 is the condition for 1. Any other two values
+      // are chosen by a condition without the unordered outcome, which reads
+      // as a plain comparison
+      constexpr unsigned All = (1 << Less) | (1 << Equal) | (1 << Greater)
+                               | (1 << Unordered);
+      if (High) {
+        bool Boolean = (High->isOne() and Low.isZero())
+                       or (High->isZero() and Low.isOne());
+        if (Boolean ? High->isZero() : bool(Set & (1 << Unordered))) {
+          std::swap(Low, *High);
+          Set = ~Set & All;
+        }
+      }
+      Replacements.push_back({ I, Comparison, Set, High.value_or(Low), Low });
+    }
+    Dead.insert(Comparison);
   }
 
-  for (auto &[Compare, Comparison, Set] : Replacements) {
-    IRBuilder<> Builder(Compare);
-    Builder.SetCurrentDebugLocation(Compare->getDebugLoc());
-    Value *Result = comparisonFor(Builder,
-                                  Comparison,
-                                  *comparisonPrefix(Comparison),
-                                  Set);
-    Compare->replaceAllUsesWith(Result);
+  for (Replacement &R : Replacements) {
+    IRBuilder<> Builder(R.Value);
+    Builder.SetCurrentDebugLocation(R.Value->getDebugLoc());
+    Type *T = R.Value->getType();
+    Value *Result = nullptr;
+    if (R.Set == 0) {
+      Result = ConstantInt::get(T, R.Low);
+    } else {
+      Value *Condition = comparisonFor(Builder,
+                                       R.Comparison,
+                                       *comparisonPrefix(R.Comparison),
+                                       R.Set);
+      if (R.High.isOne() and R.Low.isZero())
+        Result = Builder.CreateZExtOrTrunc(Condition, T);
+      else
+        Result = Builder.CreateSelect(Condition,
+                                      ConstantInt::get(T, R.High),
+                                      ConstantInt::get(T, R.Low));
+    }
+    R.Value->replaceAllUsesWith(Result);
   }
 
   // Erase what nothing reads any more, the three-way comparison included
