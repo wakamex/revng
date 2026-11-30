@@ -496,8 +496,9 @@ class LocalStorageProvider(StorageProvider):
         self._cache_dir = cache_dir
         self._model_type = get_singleton(Model)  # type: ignore[type-abstract]
 
-        # Transactions are CursorWrapper's, each waiting up to 10 minutes for another process's to end
-        self._connection = sqlite3.connect(db_path, autocommit=True, timeout=600)
+        # Transactions are CursorWrapper's, each waiting up to 6 hours for another process's to end: emission
+        # processes sharing a project write large batches, and on hl-node one waited more than 10 minutes
+        self._connection = sqlite3.connect(db_path, autocommit=True, timeout=6 * 3600)
         self._init_tables()
         self.epoch = self._get_epoch()
 
