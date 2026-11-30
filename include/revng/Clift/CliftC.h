@@ -15,6 +15,10 @@ namespace clift {
 
 /// Returns true if the conversion, in C, from the source type to the target
 /// type is implicit.
+/// Whether \p Value is a null pointer constant in C: a null pointer, or an
+/// integer constant 0, which C converts to any pointer type implicitly
+[[nodiscard]] bool isNullPointerConstantInC(mlir::Value Value);
+
 [[nodiscard]] bool isImplicitlyConvertibleInC(mlir::Type Source,
                                               mlir::Type Target);
 

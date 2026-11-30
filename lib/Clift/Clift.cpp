@@ -1451,6 +1451,12 @@ mlir::LogicalResult TestOp::canonicalize(TestOp Op,
 //===--------------------------- ImplicitCastOp ---------------------------===//
 
 mlir::LogicalResult ImplicitCastOp::verify() {
+  // A null pointer constant converts to any pointer type implicitly, as
+  // isImplicitConversionInC, which elide-implicit-casts follows, also says
+  if (mlir::isa<PointerType>(unwrapTypedefs(getType()))
+      and isNullPointerConstantInC(getValue()))
+    return mlir::success();
+
   if (!isImplicitlyConvertibleInC(getValue().getType(), getType()))
     return emitOpError() << getOperationName()
                          << " conversion is not implicit.";

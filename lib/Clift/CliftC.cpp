@@ -28,7 +28,7 @@ bool clift::equivalentInC(mlir::Type LHS, mlir::Type RHS) {
 
 //===------------------------ Implicit conversions ------------------------===//
 
-static bool isNullPointerConstantInC(mlir::Value Value) {
+bool clift::isNullPointerConstantInC(mlir::Value Value) {
   if (Value.getDefiningOp<NullOp>())
     return true;
 

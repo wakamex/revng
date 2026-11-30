@@ -261,6 +261,7 @@ clift/implicit-cast-elision/call.mlir
 clift/implicit-cast-elision/float-bit-cast.mlir
 clift/implicit-cast-elision/if.mlir
 clift/implicit-cast-elision/neg.mlir
+clift/implicit-cast-elision/null-pointer-constant.mlir
 clift/implicit-cast-elision/not.mlir
 clift/implicit-cast-elision/shl.mlir
 clift/model-import/ArrayType.yml
