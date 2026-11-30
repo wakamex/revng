@@ -128,12 +128,12 @@ static bool onlyRead(mlir::Value Value) {
 }
 
 /// A float literal of type \p Type with the value \p Value, negated when
-/// negative; none for an infinity or a NaN
+/// negative; none for a NaN, which C cannot write with its payload
 static mlir::Value makeFloat(mlir::PatternRewriter &Rewriter,
                              mlir::Location Loc,
                              FloatType Type,
                              llvm::APFloat Value) {
-  if (not Value.isFinite())
+  if (Value.isNaN())
     return {};
   bool Negative = Value.isNegative();
   if (Negative)
@@ -225,7 +225,7 @@ public:
             Rewriter.eraseOp(Read);
             return mlir::success();
           }
-          return Reject("not a finite float");
+          return Reject("a NaN");
         }
 
     Rewriter.setInsertionPoint(Read);
@@ -236,7 +236,7 @@ public:
                                       removeConst(Float),
                                       Value);
       if (not Literal)
-        return Reject("not a finite float");
+        return Reject("a NaN");
       revng_log(Log, "Float constant at " << Address.toString());
       Rewriter.replaceOp(Read, Literal);
       return mlir::success();

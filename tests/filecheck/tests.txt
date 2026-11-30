@@ -207,6 +207,7 @@ clift/expressions/extend-i32-to-i32.mlir
 clift/expressions/extend.mlir
 clift/expressions/float-conversion.mlir
 clift/expressions/float-immediate-hexadecimal.mlir
+clift/expressions/float-immediate-infinity.mlir
 clift/expressions/float-immediate-negative-zero.mlir
 clift/expressions/float-immediate-negative.mlir
 clift/expressions/float-immediate-out-of-range.mlir

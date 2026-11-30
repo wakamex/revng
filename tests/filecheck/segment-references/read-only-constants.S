@@ -6,8 +6,9 @@
 # `bit_cast(float64_t, *((generic64_t *) &segment_1 + 0x2ULL))`, and the value
 # was visible only in the binary. A scalar read from a fixed place in a
 # read-only segment is now the literal the binary holds there: `scale`
-# multiplies by 0.9 and by -2.5 and adds 1000, all three read from .rodata.
-# A float prints with the fewest digits that read back as the same value.
+# multiplies by 0.9, by -2.5 and by infinity and adds 1000, all four read from
+# .rodata. A float prints with the fewest digits that read back as the same
+# value, and an infinity as INFINITY.
 # A pointer-sized integer whose value is an address in a segment, such as
 # `table`'s entry, stays a read, as it is more likely a relocated pointer.
 #
@@ -18,8 +19,9 @@
 # CHECK: void function_0x4000c5_Code_x86_64(
 # CHECK-NEXT: argument_0->offset_0 * 0.9;
 # CHECK-NEXT: var_0 * -2.5;
+# CHECK-NEXT: var_1 * INFINITY;
 # CHECK: 1000U + argument_0->offset_16;
-# CHECK-NEXT: = *((generic64_t *) &segment_0.rodata + 3UL);
+# CHECK-NEXT: = *((generic64_t *) &segment_0.rodata + 4UL);
 
     .intel_syntax noprefix
     .text
@@ -35,6 +37,7 @@ scale:
     movsd xmm0, qword ptr [rdi]
     mulsd xmm0, qword ptr [rip + ninety]
     mulsd xmm0, qword ptr [rip + minus]
+    mulsd xmm0, qword ptr [rip + infinity]
     movsd qword ptr [rdi + 8], xmm0
     mov eax, dword ptr [rip + limit]
     add eax, dword ptr [rdi + 16]
@@ -49,6 +52,8 @@ ninety:
     .double 0.9
 minus:
     .double -2.5
+infinity:
+    .quad 0x7ff0000000000000
 limit:
     .long 1000
     .p2align 3

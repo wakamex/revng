@@ -696,10 +696,20 @@ void CTokenEmitter::emitIntegerLiteral(llvm::APInt Value,
 void CTokenEmitter::emitFloatingPointLiteral(llvm::APFloat Value,
                                              std::optional<CStandardType>
                                                Suffix) {
-  revng_assert(Value.isFinite());
+  revng_assert(not Value.isNaN());
   revng_assert(not Suffix or isFloatingPointType(*Suffix));
   revng_assert(not IsEmittingComment,
                "Cannot emit tokens while an open CommentEmitter exists.");
+
+  // C has no infinite literal; INFINITY is a float, which converts to any
+  // floating point type exactly, so it takes no suffix
+  if (Value.isInfinity()) {
+    auto Tag = PTML.initializeOpenTag(ptml::tags::Span);
+    Tag.emitAttribute(ptml::attributes::Token, ptml::c::tokens::Constant);
+    Tag.finalizeOpenTag();
+    PTML.emit(Value.isNegative() ? "-INFINITY" : "INFINITY");
+    return;
+  }
 
   // The fewest significant digits that read back as the same value, so 0.9
   // prints as 0.9 rather than 0.90000000000000002

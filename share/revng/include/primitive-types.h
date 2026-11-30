@@ -9,6 +9,11 @@
 #include "stddef.h"
 #include "stdint.h"
 
+// INFINITY, as in math.h, which a freestanding implementation need not have
+#ifndef INFINITY
+#define INFINITY (__builtin_inff())
+#endif
+
 // NOTE: a portable definition of static_assert is provided, but whether the
 //       single argument form is valid is implementation-defined. For this
 //       reason, the two argument form must always be used where the standard

@@ -1533,8 +1533,11 @@ mlir::ParseResult FImmediateOp::parse(mlir::OpAsmParser &Parser,
                                       mlir::OperationState &Result) {
   mlir::SMLoc ValueLoc = Parser.getCurrentLocation();
 
+  // Infinity is the keyword `inf`, as MLIR has no decimal token for it
+  bool Infinity = Parser.parseOptionalKeyword("inf").succeeded();
+
   // Skip the floating point token for now:
-  {
+  if (not Infinity) {
     double Ignored;
     if (Parser.parseFloat(Ignored).failed())
       return mlir::failure();
@@ -1570,13 +1573,21 @@ mlir::ParseResult FImmediateOp::parse(mlir::OpAsmParser &Parser,
   if (auto FT = clift::unwrapped_dyn_cast<FloatType>(Type)) {
     llvm::APFloat Value(FT.getFloatSemantics());
 
-    // The default rounding mode of IEEE 754 (nearest ties to even) is used to
-    // ensure that the value is always round-tripped correctly.
-    auto E = Value.convertFromString(ValueToken,
-                                     llvm::APFloat::rmNearestTiesToEven);
+    if (Infinity) {
+      Value = llvm::APFloat::getInf(FT.getFloatSemantics());
+    } else {
+      // The default rounding mode of IEEE 754 (nearest ties to even) is used
+      // to ensure that the value is always round-tripped correctly.
+      auto E = Value.convertFromString(ValueToken,
+                                       llvm::APFloat::rmNearestTiesToEven);
 
-    if (llvm::errorToBool(E.takeError()))
-      return Parser.emitError(ValueLoc) << "Expected real number";
+      if (llvm::errorToBool(E.takeError()))
+        return Parser.emitError(ValueLoc) << "Expected real number";
+
+      // A decimal too large for the type is an error, not an infinity
+      if (Value.isInfinity())
+        return Parser.emitError(ValueLoc) << "Real number out of range.";
+    }
 
     ValueAttr = mlir::FloatAttr::get(FT.getBuiltinFloatType(), Value);
   }
@@ -1589,11 +1600,14 @@ mlir::ParseResult FImmediateOp::parse(mlir::OpAsmParser &Parser,
 
 void FImmediateOp::print(mlir::OpAsmPrinter &Printer) {
   llvm::SmallString<32> Value;
-  getValue().toString(Value);
+  if (getValue().isInfinity())
+    Value = "inf";
+  else
+    getValue().toString(Value);
 
   // APFloat::toString omits the decimal point from integral values, which would
   // then be lexed as integer literals and rejected by the parser.
-  if (not Value.str().contains('.'))
+  if (not getValue().isInfinity() and not Value.str().contains('.'))
     Value += ".0";
 
   Printer << ' ' << Value;
@@ -1612,8 +1626,8 @@ mlir::LogicalResult FImmediateOp::verify() {
   if (Value.isNegative())
     return emitOpError() << getOperationName() << " value is negative.";
 
-  if (not Value.isFinite())
-    return emitOpError() << getOperationName() << " value is non-finite.";
+  if (Value.isNaN())
+    return emitOpError() << getOperationName() << " value is a NaN.";
 
   return mlir::success();
 }

@@ -4,5 +4,5 @@
 
 // RUN: not %root/bin/revng clift-opt %s 2>&1 | FileCheck %s
 
-// CHECK: value is non-finite.
+// CHECK: Real number out of range.
 clift.fimm 1.0e39 : !clift.float<4>
