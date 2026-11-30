@@ -56,6 +56,11 @@ private:
   };
   std::vector<PassInfo> PassInfos;
 
+  /// Log, with -debug-log=mlir-pipe-failure, the first pass after which the
+  /// IR of \p Function, whose passes failed, no longer verifies, and the IR
+  /// before that pass, by replaying the passes one at a time on \p Input
+  void explainFailure(llvm::StringRef Function, mlir::ModuleOp Input) const;
+
 public:
   struct Configuration;
   const std::string StaticConfiguration;

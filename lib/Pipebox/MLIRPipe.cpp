@@ -106,6 +106,8 @@ static std::string getPassOpName(const mlir::PassInfo &Info) {
   return FunctionName.str();
 }
 
+static Logger FailureLog("mlir-pipe-failure");
+
 namespace revng::pypeline::pipes {
 
 PureMLIRPassesPipe::PureMLIRPassesPipe(llvm::StringRef StaticConfiguration) :
@@ -132,6 +134,41 @@ PureMLIRPassesPipe::PureMLIRPassesPipe(llvm::StringRef StaticConfiguration) :
                       return PC.Name;
                     });
   TaskName = "PureMLIRPasses(" + llvm::join(NameView, ",") + ")";
+}
+
+void PureMLIRPassesPipe::explainFailure(llvm::StringRef Function,
+                                        mlir::ModuleOp Input) const {
+  // Replay the passes one at a time on a copy of the input, each in a pass
+  // manager of its own, which verifies the IR after its pass
+  using namespace clift;
+  mlir::MLIRContext *Context = Input.getContext();
+  auto ErrorHandler = [](const llvm::Twine &) { return mlir::failure(); };
+  mlir::OwningOpRef<mlir::ModuleOp> Current = Input.clone();
+  for (const PassInfo &PassInfo : PassInfos) {
+    mlir::PassManager PM(Context, ModuleName);
+    mlir::OpPassManager *Target = &PM;
+    if (getPassOpName(*PassInfo.PassInfo) != ModuleName)
+      Target = &PM.nest<FunctionOp>();
+    revng_check(PassInfo.PassInfo->addToPipeline(*Target,
+                                                 PassInfo.Options,
+                                                 ErrorHandler)
+                  .succeeded());
+    mlir::OwningOpRef<mlir::ModuleOp> Before = Current->clone();
+    if (PM.run(*Current).failed()) {
+      revng_log(FailureLog,
+                Function << ": the IR fails after pass "
+                         << PassInfo.PassInfo->getPassArgument()
+                         << "; the IR before it:");
+      std::string Text;
+      llvm::raw_string_ostream Stream(Text);
+      Before->print(Stream);
+      revng_log(FailureLog, Text);
+      return;
+    }
+  }
+  revng_log(FailureLog,
+            Function << ": each pass alone succeeds; the failure needs them "
+                        "together");
 }
 
 std::unique_ptr<mlir::PassManager>
@@ -252,7 +289,13 @@ PipeOutput PureMLIRPassesPipe::run(const Model &TheModel,
     revng_assert(Object->kind() == Kinds::Function);
     const MetaAddress &Key = std::get<MetaAddress>(Object->key());
     T.advance(Key.toString(), true);
-    mlir::LogicalResult R = PM->run(Container.getModule(*Object));
+    mlir::ModuleOp Module = Container.getModule(*Object);
+    mlir::OwningOpRef<mlir::ModuleOp> Input;
+    if (FailureLog.isEnabled())
+      Input = Module.clone();
+    mlir::LogicalResult R = PM->run(Module);
+    if (R.failed() and FailureLog.isEnabled())
+      explainFailure(Key.toString(), *Input);
     revng_check(R.succeeded());
   }
 
