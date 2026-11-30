@@ -409,6 +409,7 @@ branches:
             - early-type-shrinking
             - type-shrinking
             - early-cse
+            - split-struct-phis
             - split-overflow-intrinsics
             - remove-llvmassume-calls
             - peephole-opt-for-decompilation
