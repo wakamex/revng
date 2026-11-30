@@ -67,6 +67,7 @@ clift/c-semantics/indirection-p32.mlir
 clift/c-semantics/signed-shr.mlir
 clift/c-semantics/unsigned-sar.mlir
 clift/canonicalization/label-with-goto.mlir
+clift/canonicalization/float-bit-cast.mlir
 clift/canonicalization/label-without-goto.mlir
 clift/canonicalization/self-assignment.mlir
 clift/comments/0-import-types/CABIFunctionType.yml
@@ -484,6 +485,7 @@ clift/unique-fallthrough-branch-hoisting/hoist-else.mlir
 clift/unique-fallthrough-branch-hoisting/hoist-then.mlir
 clifter/call-site-prototype-integer-sizes.S
 clifter/float-comparison-flags.S
+clifter/float-comparison-values.S
 data-layout/float-fields.S
 data-layout/this-classes.S
 detect-abi/call-ends-function.S

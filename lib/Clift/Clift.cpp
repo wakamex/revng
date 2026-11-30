@@ -1639,6 +1639,42 @@ void FImmediateOp::print(mlir::OpAsmPrinter &Printer) {
   Printer << getType();
 }
 
+mlir::Value clift::createFloatLiteral(mlir::OpBuilder &Builder,
+                                      mlir::Location Loc,
+                                      FloatType Type,
+                                      llvm::APFloat Value) {
+  if (Value.isNaN())
+    return {};
+  bool Negative = Value.isNegative();
+  if (Negative)
+    Value.changeSign();
+  auto Attribute = mlir::FloatAttr::get(Type.getBuiltinFloatType(), Value);
+  mlir::Value Result = Builder.create<FImmediateOp>(Loc, Type, Attribute);
+  if (Negative)
+    Result = Builder.create<FNegOp>(Loc, Type, Result);
+  return Result;
+}
+
+/// A bit cast of an integer constant to a float type is the float constant
+/// with those bits, such as `0.0` for `bit_cast(float64_t, 0UL)`, unless they
+/// are a NaN.
+mlir::LogicalResult BitCastOp::canonicalize(BitCastOp Op,
+                                            mlir::PatternRewriter &Rewriter) {
+  auto Float = mlir::dyn_cast<FloatType>(Op.getType());
+  auto Immediate = Op.getValue().getDefiningOp<ImmediateOp>();
+  if (not Float or not Immediate)
+    return mlir::failure();
+
+  llvm::APFloat Value(Float.getFloatSemantics(), Immediate.getValue());
+  Rewriter.setInsertionPoint(Op);
+  mlir::Value Literal = createFloatLiteral(Rewriter, Op.getLoc(), Float, Value);
+  if (not Literal)
+    return mlir::failure();
+
+  Rewriter.replaceOp(Op, Literal);
+  return mlir::success();
+}
+
 mlir::LogicalResult FImmediateOp::verify() {
   const llvm::APFloat &Value = getValue();
 

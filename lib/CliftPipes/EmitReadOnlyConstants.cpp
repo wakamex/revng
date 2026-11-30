@@ -127,24 +127,6 @@ static bool onlyRead(mlir::Value Value) {
   return true;
 }
 
-/// A float literal of type \p Type with the value \p Value, negated when
-/// negative; none for a NaN, which C cannot write with its payload
-static mlir::Value makeFloat(mlir::PatternRewriter &Rewriter,
-                             mlir::Location Loc,
-                             FloatType Type,
-                             llvm::APFloat Value) {
-  if (Value.isNaN())
-    return {};
-  bool Negative = Value.isNegative();
-  if (Negative)
-    Value.changeSign();
-  auto Attribute = mlir::FloatAttr::get(Type.getBuiltinFloatType(), Value);
-  mlir::Value Result = Rewriter.create<FImmediateOp>(Loc, Type, Attribute);
-  if (Negative)
-    Result = Rewriter.create<FNegOp>(Loc, Type, Result);
-  return Result;
-}
-
 /// Whether some segment holds \p Value, read as an address
 static bool isSegmentAddress(const model::Binary &Binary, uint64_t Value) {
   for (const model::Segment &Segment : Binary.Segments())
@@ -216,10 +198,10 @@ public:
             Target and getObjectSizeOrZero(Target) == Size) {
           Rewriter.setInsertionPoint(Cast);
           llvm::APFloat Value(Target.getFloatSemantics(), Bits);
-          if (mlir::Value Literal = makeFloat(Rewriter,
-                                              Cast.getLoc(),
-                                              removeConst(Target),
-                                              Value)) {
+          if (mlir::Value Literal = createFloatLiteral(Rewriter,
+                                                       Cast.getLoc(),
+                                                       removeConst(Target),
+                                                       Value)) {
             revng_log(Log, "Float constant at " << Address.toString());
             Rewriter.replaceOp(Cast, Literal);
             Rewriter.eraseOp(Read);
@@ -231,10 +213,10 @@ public:
     Rewriter.setInsertionPoint(Read);
     if (Float) {
       llvm::APFloat Value(Float.getFloatSemantics(), Bits);
-      mlir::Value Literal = makeFloat(Rewriter,
-                                      Read.getLoc(),
-                                      removeConst(Float),
-                                      Value);
+      mlir::Value Literal = createFloatLiteral(Rewriter,
+                                               Read.getLoc(),
+                                               removeConst(Float),
+                                               Value);
       if (not Literal)
         return Reject("a NaN");
       revng_log(Log, "Float constant at " << Address.toString());

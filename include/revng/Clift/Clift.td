@@ -1075,6 +1075,8 @@ def Clift_BitCastOp
 
   let arguments = (ins Clift_AnyValueType:$value);
   let results = (outs Clift_AnyNonConstType<Clift_AnyValueType>:$result);
+
+  let hasCanonicalizeMethod = 1;
 }
 
 def Clift_ZeroExtendOp

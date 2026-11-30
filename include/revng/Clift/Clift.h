@@ -150,4 +150,11 @@ mlir::Value getExpressionValue(mlir::Region &R);
 /// if region is not a valid expression region.
 mlir::Type getExpressionType(mlir::Region &R);
 
+/// A literal of the float type \p Type with the value \p Value, negated when
+/// negative, or a null value for a NaN, which C cannot write with its payload.
+mlir::Value createFloatLiteral(mlir::OpBuilder &Builder,
+                               mlir::Location Loc,
+                               FloatType Type,
+                               llvm::APFloat Value);
+
 } // namespace clift
