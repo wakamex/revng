@@ -368,7 +368,17 @@ private:
     return mlir::cast<ReturnType>(Iterator->second);
   }
 
-  static std::string getHelperStructFieldName(unsigned Index) {
+  /// The name of field \p Index of the struct \p HelperFunction returns: the
+  /// one its revng.return-field-names metadata gives, if it names every field,
+  /// else field_N
+  static std::string getHelperStructFieldName(const llvm::Function *Helper,
+                                              unsigned Index) {
+    auto *Names = Helper->getMetadata("revng.return-field-names");
+    auto *Struct = llvm::cast<llvm::StructType>(Helper->getReturnType());
+    if (Names and Names->getNumOperands() == Struct->getNumElements())
+      if (auto *Name = llvm::dyn_cast<llvm::MDString>(Names->getOperand(Index)))
+        return Name->getString().str();
+
     std::string Name;
     {
       llvm::raw_string_ostream Out(Name);
@@ -416,7 +426,7 @@ private:
       uint64_t FieldOffsetInBits = StructLayout->getElementOffsetInBits(Index);
       revng_assert(FieldOffsetInBits % 8 == 0);
 
-      std::string FieldName = getHelperStructFieldName(Index);
+      std::string FieldName = getHelperStructFieldName(HelperFunction, Index);
       std::string FieldHandle = Location
                                   .extend(revng::ranks::HelperStructField,
                                           FieldName)

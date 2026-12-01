@@ -464,9 +464,14 @@ private:
 
     ST.getMutableName().setValue(Name);
 
+    // Clifter names each field in its handle: field_N, or the name the helper
+    // gives it
     for (auto [I, F] : llvm::enumerate(ST.getFields())) {
       std::string Name;
-      {
+      if (auto FL = pipeline::locationFromString(rr::HelperStructField,
+                                                 F.getHandle())) {
+        Name = FL->back();
+      } else {
         llvm::raw_string_ostream Out(Name);
         Out << "field_" << I;
       }
