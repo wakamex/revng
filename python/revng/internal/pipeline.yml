@@ -439,6 +439,10 @@ branches:
           passes:
             - float-flag-comparisons
             - three-way-comparisons
+            # Drop the bits nothing reads, such as a register's upper bits kept
+            # beside a byte written to it, and fold what that leaves
+            - bdce
+            - instsimplify
             - exit-ssa
             - arithmetic-to-gep
             - extractvalue-to-gep
