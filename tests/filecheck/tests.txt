@@ -513,6 +513,7 @@ detect-abi/trace-progress.S
 detect-abi/trap-fallthrough.S
 detect-abi/trap-kinds.S
 detect-abi/unknown-callee-return.S
+detect-abi/untouched-registers.S
 detect-abi/unknown-callers-vector.S
 detect-abi/unknown-callers.S
 detect-abi/unproduced-return.S

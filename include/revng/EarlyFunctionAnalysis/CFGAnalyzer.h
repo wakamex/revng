@@ -138,6 +138,8 @@ struct PreparedFunction {
   OutlinedFunction Outlined;
   SortedVector<efa::BasicBlock> CFG;
   DecodedInstructions Decoded;
+  /// The ABI registers the function reads anywhere
+  CSVSet ReadRegisters;
 };
 
 /// A function outlined, prepared and shipped as bitcode for the optimization
@@ -147,6 +149,8 @@ struct ShippedAnalysis {
   SortedVector<efa::BasicBlock> CFG;
   DecodedInstructions Decoded;
   ShippedFunction Function;
+  /// The ABI registers the function reads anywhere
+  CSVSet ReadRegisters;
   std::string MarkerName;
   std::string StackPointerName;
 
@@ -281,6 +285,7 @@ private:
   FunctionSummary milkInfo(const MetaAddress &Address,
                            SortedVector<efa::BasicBlock> &&CFG,
                            const DecodedInstructions &Decoded,
+                           const CSVSet &ReadRegisters,
                            const std::vector<IndirectBranchFacts> &Branches);
 
   struct State {

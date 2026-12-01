@@ -1010,6 +1010,7 @@ FunctionSummary
 CFGAnalyzer::milkInfo(const MetaAddress &Address,
                       SortedVector<efa::BasicBlock> &&CFG,
                       const DecodedInstructions &Decoded,
+                      const CSVSet &ReadRegisters,
                       const std::vector<IndirectBranchFacts> &Branches) {
   using namespace llvm;
   using namespace efa::FunctionEdgeType;
@@ -1400,6 +1401,24 @@ CFGAnalyzer::milkInfo(const MetaAddress &Address,
     }
   }
 
+  // The registers the ABI lets a callee clobber that this function leaves as
+  // they were. If it reads one of them, it follows a convention of its own,
+  // as the stack probe takes the frame size in rax and leaves every register
+  // as it was, and its callers rely on all of them. If it reads none, it
+  // leaves them only because it does not touch them, and no caller relies on
+  // that: they are clobbered, as the ABI says.
+  {
+    const CSVSet &Clobbered = ClobberedRegisters.getClobberedRegisters();
+    CSVSet Kept;
+    for (auto *CSV : Oracle.getDefault().ClobberedRegisters)
+      if (not Clobbered.contains(CSV))
+        Kept.insert(CSV);
+    if (llvm::none_of(Kept, [&](auto *CSV) {
+          return ReadRegisters.contains(CSV);
+        }))
+      ClobberedRegisters.add(Kept);
+  }
+
   FunctionSummary Result(Attributes,
                          ClobberedRegisters.getClobberedRegisters(),
                          {},
@@ -1503,6 +1522,24 @@ PreparedFunction CFGAnalyzer::prepare(const MetaAddress &Entry,
   // function jumps to its return address (thus, it is not a longjmp /
   // tail call), `rax` register has been clobbered by the callee, whereas
   // `rbx` and `rbp` are callee-saved registers.
+  // The ABI registers the function reads, before the marker below reads them
+  // all at each return
+  {
+    CSVSet ABIRegisters(ABICSVs.begin(), ABICSVs.end());
+    for (Instruction &I : instructions(*OutlinedFunction.Function)) {
+      if (auto *Load = dyn_cast<LoadInst>(&I)) {
+        auto *CSV = dyn_cast<GlobalVariable>(Load->getPointerOperand());
+        if (CSV and ABIRegisters.contains(CSV))
+          Result.ReadRegisters.insert(CSV);
+      } else if (isCallToHelper(&I)) {
+        if (auto Usage = tryGetCSVUsedByHelperCall(&I))
+          for (auto *CSV : Usage->Read)
+            if (ABIRegisters.contains(CSV))
+              Result.ReadRegisters.insert(CSV);
+      }
+    }
+  }
+
   createIBIMarker(&OutlinedFunction);
 
   Function *F = OutlinedFunction.Function.get();
@@ -1582,6 +1619,7 @@ ShippedAnalysis CFGAnalyzer::ship(const MetaAddress &Entry, llvm::Task &T) {
   Result.Address = Prepared.Outlined.Address;
   Result.CFG = std::move(Prepared.CFG);
   Result.Decoded = std::move(Prepared.Decoded);
+  Result.ReadRegisters = std::move(Prepared.ReadRegisters);
   Result.Instructions = F->getInstructionCount();
   Result.MarkerName = Marker.getName().str();
   Result.StackPointerName = Globals.spReg()->getName().str();
@@ -1625,6 +1663,7 @@ CFGAnalyzer::finish(ShippedAnalysis &&Analysis,
   return milkInfo(Analysis.Address,
                   std::move(Analysis.CFG),
                   Analysis.Decoded,
+                  Analysis.ReadRegisters,
                   Branches);
 }
 
@@ -1660,6 +1699,7 @@ FunctionSummary CFGAnalyzer::analyze(const MetaAddress &Entry,
     return milkInfo(Shipped.Address,
                     std::move(Shipped.CFG),
                     Shipped.Decoded,
+                    Shipped.ReadRegisters,
                     Branches);
   }
 
@@ -1681,6 +1721,7 @@ FunctionSummary CFGAnalyzer::analyze(const MetaAddress &Entry,
   return milkInfo(Prepared.Outlined.Address,
                   std::move(Prepared.CFG),
                   Prepared.Decoded,
+                  Prepared.ReadRegisters,
                   Branches);
 }
 
