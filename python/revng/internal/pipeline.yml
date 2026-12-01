@@ -460,6 +460,7 @@ branches:
             - enforce-single-exit
             - materialize-trivial-goto
             - strip-dead-prototypes
+            - coalesce-copied-allocas
             - compute-alloca-lifetime-start
             - legalize-integer-widths
         artifacts:
