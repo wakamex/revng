@@ -21,7 +21,8 @@ revng_add_analyses_library_internal(
   SimplifySwitchPass.cpp
   SplitExponentialDataflow.cpp
   SplitOverflowIntrinsicsPass.cpp
-  SwitchToStatements.cpp)
+  SwitchToStatements.cpp
+  ThreeWayComparisonsPass.cpp)
 
 target_link_libraries(
   revngCanonicalize

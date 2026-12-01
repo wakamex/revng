@@ -608,6 +608,7 @@ llvm-passes/split-exponential-dataflow.ll
 llvm-passes/split-overflow-struct-phi.ll
 llvm-passes/split-struct-phis.ll
 llvm-passes/switch-to-statements.ll
+llvm-passes/three-way-comparisons.ll
 llvm-passes/type-shrinking-flags.ll
 llvm-passes/type-shrinking-order.ll
 llvm-passes/type-shrinking-ranges.ll
