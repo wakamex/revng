@@ -575,6 +575,7 @@ lift/unwind-entry-after-call.S
 lift/wide-division-quotient-bit.S
 lift/xgetbv.S
 llvm-passes/arithmetic-to-gep.ll
+llvm-passes/btree-searches.ll
 llvm-passes/coalesce-copied-allocas.ll
 llvm-passes/compute-alloca-lifetime-start.ll
 llvm-passes/dagify.ll

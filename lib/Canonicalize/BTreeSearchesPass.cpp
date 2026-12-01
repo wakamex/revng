@@ -2,6 +2,7 @@
 // This file is distributed under the MIT License. See LICENSE.md for details.
 //
 
+#include <array>
 #include <functional>
 #include <optional>
 
@@ -49,7 +50,8 @@ using namespace llvm::PatternMatch;
 //          by 8 from 8 * len, to Descend with index len
 //   Body:  key_i = load i64 (node + keys_offset + 8 * i); i + 1;
 //          key_i < key continues the scan; key_i > key goes to Descend with
-//          index i; equal leaves to Found
+//          index i; equal leaves to Found; the comparisons may be in either
+//          order, over one or two branches
 //   Descend: height == 0 leaves to NotFound, else
 //            node = load i64 (node + edges_offset + 8 * index) back to Outer
 // The loop nest may only load. After it, only node, height, the index, the
@@ -59,6 +61,28 @@ using namespace llvm::PatternMatch;
 static Logger Log("btree-searches");
 
 namespace {
+
+enum Outcome : unsigned { Less, Equal, Greater };
+
+/// Whether \p Predicate holds of a and b when a compares to b as \p O
+bool holds(ICmpInst::Predicate Predicate, Outcome O) {
+  switch (ICmpInst::getUnsignedPredicate(Predicate)) {
+  case ICmpInst::ICMP_EQ:
+    return O == Equal;
+  case ICmpInst::ICMP_NE:
+    return O != Equal;
+  case ICmpInst::ICMP_ULT:
+    return O == Less;
+  case ICmpInst::ICMP_ULE:
+    return O != Greater;
+  case ICmpInst::ICMP_UGT:
+    return O == Greater;
+  case ICmpInst::ICMP_UGE:
+    return O != Less;
+  default:
+    return false;
+  }
+}
 
 /// V as a sum of values times constants plus a constant
 struct Linear {
@@ -273,14 +297,19 @@ std::optional<Search> matchSearch(Loop *Outer) {
   if (not Len)
     return reject(Outer, 9);
 
-  // Inner: the scan
+  // Inner: the scan, whose header tests for the end of the keys and whose
+  // body compares one key, in one or two blocks
   BasicBlock *Scan = Inner->getHeader();
-  BasicBlock *Body = Inner->getLoopLatch();
-  if (not Body or Inner->getLoopPredecessor() == nullptr)
-    return reject(Outer, 10);
+  BasicBlock *Latch = Inner->getLoopLatch();
   BasicBlock *ScanEntry = Inner->getLoopPredecessor();
-  auto *BodyBr = dyn_cast<BranchInst>(Body->getTerminator());
-  if (not BodyBr or not BodyBr->isConditional())
+  auto *ScanBr = dyn_cast<BranchInst>(Scan->getTerminator());
+  if (not Latch or not ScanEntry or not ScanBr or not ScanBr->isConditional())
+    return reject(Outer, 10);
+  BasicBlock *Body = nullptr, *AtEnd = nullptr;
+  for (BasicBlock *Successor : ScanBr->successors())
+    (Inner->contains(Successor) ? Body : AtEnd) = Successor;
+  auto *BodyBr = Body ? dyn_cast<BranchInst>(Body->getTerminator()) : nullptr;
+  if (not AtEnd or not BodyBr or not BodyBr->isConditional())
     return reject(Outer, 11);
 
   // The key compared, i the index it is read at
@@ -293,16 +322,10 @@ std::optional<Search> matchSearch(Loop *Outer) {
     auto *I = dyn_cast<Instruction>(V);
     return I and Outer->contains(I);
   };
-  if (Inside(S.Key)) {
+  if (Inside(S.Key))
     std::swap(KeyI, S.Key);
-    Predicate = ICmpInst::getSwappedPredicate(Predicate);
-  }
   if (Inside(S.Key))
     return reject(Outer, 13);
-  S.Signed = ICmpInst::isSigned(Predicate);
-  if (ICmpInst::getUnsignedPredicate(Predicate) != ICmpInst::ICMP_ULT
-      or BodyBr->getSuccessor(0) != Scan)
-    return reject(Outer, 14);
   auto *KeyLoad = plainLoad(KeyI, Type::getInt64Ty(Body->getContext()));
   if (not KeyLoad or KeyLoad->getParent() != Body)
     return reject(Outer, 15);
@@ -315,37 +338,61 @@ std::optional<Search> matchSearch(Loop *Outer) {
     return reject(Outer, 16);
   S.KeysOffset = KeyAddress.Constant;
   auto *Zero = dyn_cast<ConstantInt>(S.Index->getIncomingValueForBlock(ScanEntry));
-  Linear Next = decompose(S.Index->getIncomingValueForBlock(Body));
+  Linear Next = decompose(S.Index->getIncomingValueForBlock(Latch));
   if (not Zero or not Zero->isZero() or not Next.is({ { S.Index, 1 } })
       or Next.Constant != 1)
     return reject(Outer, 17);
 
-  // Not less: greater descends, equal is found
-  BasicBlock *NotLess = BodyBr->getSuccessor(1);
-  auto *NotLessBr = dyn_cast<BranchInst>(NotLess->getTerminator());
-  ICmpInst::Predicate Greater;
-  Value *L = nullptr, *R = nullptr;
-  if (NotLess->getSinglePredecessor() != Body or not NotLessBr
-      or not NotLessBr->isConditional()
-      or not match(NotLessBr->getCondition(),
-                   m_ICmp(Greater, m_Value(L), m_Value(R))))
-    return reject(Outer, 18);
-  if (L == S.Key and R == KeyLoad)
-    Greater = ICmpInst::getSwappedPredicate(Greater);
-  else if (L != KeyLoad or R != S.Key)
+  // Where each outcome of comparing the key read with the key searched goes,
+  // through the body's branch and possibly a second one on the same keys, in
+  // either order: less scans on, equal is found, greater descends
+  std::optional<bool> Signed;
+  auto Holds = [&](BranchInst *Br, Outcome O) -> std::optional<bool> {
+    ICmpInst::Predicate P;
+    Value *L = nullptr, *R = nullptr;
+    if (not Br->isConditional()
+        or not match(Br->getCondition(), m_ICmp(P, m_Value(L), m_Value(R))))
+      return std::nullopt;
+    if (L == S.Key and R == KeyLoad)
+      P = ICmpInst::getSwappedPredicate(P);
+    else if (L != KeyLoad or R != S.Key)
+      return std::nullopt;
+    if (ICmpInst::isRelational(P)) {
+      if (Signed and *Signed != ICmpInst::isSigned(P))
+        return std::nullopt;
+      Signed = ICmpInst::isSigned(P);
+    }
+    return holds(P, O);
+  };
+  std::array<BasicBlock *, 3> To{}, From{};
+  for (Outcome O : { Less, Equal, Greater }) {
+    BranchInst *Br = BodyBr;
+    auto H = Holds(Br, O);
+    if (not H)
+      return reject(Outer, 18);
+    BasicBlock *Next = Br->getSuccessor(*H ? 0 : 1);
+    auto *NextBr = dyn_cast<BranchInst>(Next->getTerminator());
+    if (Next != Scan and Outer->contains(Next)
+        and Next->getSinglePredecessor() == Body and NextBr
+        and Holds(NextBr, O)) {
+      Br = NextBr;
+      Next = Br->getSuccessor(*Holds(Br, O) ? 0 : 1);
+    }
+    To[O] = Next;
+    From[O] = Br->getParent();
+  }
+  S.Signed = Signed.value_or(false);
+  if (To[Less] != Scan)
     return reject(Outer, 19);
-  if (Greater != (S.Signed ? ICmpInst::ICMP_SGT : ICmpInst::ICMP_UGT))
+  if (not Outer->contains(To[Greater]) or Inner->contains(To[Greater]))
     return reject(Outer, 20);
-  S.Found = NotLessBr->getSuccessor(1);
-  S.FoundFrom = NotLess;
+  S.Found = To[Equal];
+  S.FoundFrom = From[Equal];
   if (Outer->contains(S.Found))
     return reject(Outer, 21);
 
   // The scan ends at the key count: i == len, or a counter from 8 * len
   // going down by 8 reaching zero
-  auto *ScanBr = dyn_cast<BranchInst>(Scan->getTerminator());
-  if (not ScanBr or not ScanBr->isConditional())
-    return reject(Outer, 22);
   bool Ends = false, WhenTrue = false;
   Value *A = nullptr, *B = nullptr;
   if (match(ScanBr->getCondition(), m_ICmp(Predicate, m_Value(A), m_Value(B)))
@@ -360,25 +407,24 @@ std::optional<Search> matchSearch(Loop *Outer) {
         or not isZeroTest(ScanBr->getCondition(), &Counter, WhenTrue))
       continue;
     Linear Start = decompose(Counter.getIncomingValueForBlock(ScanEntry));
-    Linear Step = decompose(Counter.getIncomingValueForBlock(Body));
+    Linear Step = decompose(Counter.getIncomingValueForBlock(Latch));
     Ends = Start.is({ { Len, 8 } }) and Start.Constant == 0
            and Step.is({ { &Counter, 1 } }) and Step.Constant == -8;
   }
   if (not Ends)
     return reject(Outer, 23);
-  BasicBlock *AtEnd = ScanBr->getSuccessor(WhenTrue ? 0 : 1);
-  if (ScanBr->getSuccessor(WhenTrue ? 1 : 0) != Body)
+  if (ScanBr->getSuccessor(WhenTrue ? 0 : 1) != AtEnd)
     return reject(Outer, 24);
 
   // Descend, with the index from the end of the scan or from a greater key
   BasicBlock *FromEnd = nullptr, *FromGreater = nullptr;
   BasicBlock *Descend = through(AtEnd, FromEnd);
-  if (not Descend or Descend != through(NotLessBr->getSuccessor(0), FromGreater))
+  if (not Descend or Descend != through(To[Greater], FromGreater))
     return reject(Outer, 25);
   if (not FromEnd)
     FromEnd = Scan;
   if (not FromGreater)
-    FromGreater = NotLess;
+    FromGreater = From[Greater];
   for (PHINode &Phi : Descend->phis()) {
     if (Phi.getNumIncomingValues() != 2)
       return reject(Outer, 26);
