@@ -484,6 +484,7 @@ clift/types/union-with-deep-value-tree.mlir
 clift/types/union-with-pointer-recursion.mlir
 clift/unique-fallthrough-branch-hoisting/hoist-else.mlir
 clift/unique-fallthrough-branch-hoisting/hoist-then.mlir
+clifter/btree-search.S
 clifter/byte-written-register.S
 clifter/call-site-prototype-integer-sizes.S
 clifter/float-comparison-flags.S

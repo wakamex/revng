@@ -444,6 +444,8 @@ branches:
             # beside a byte written to it, and fold what that leaves
             - bdce
             - instsimplify
+            # After bdce, which drops the register merges a search's loops carry
+            - btree-searches
             - exit-ssa
             - arithmetic-to-gep
             - extractvalue-to-gep

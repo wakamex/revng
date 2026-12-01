@@ -5,6 +5,7 @@
 revng_add_analyses_library_internal(
   revngCanonicalize
   ArithmeticToGEP.cpp
+  BTreeSearchesPass.cpp
   ComputeAllocaLifetimeStart.cpp
   ExitSSAPass.cpp
   CoalesceCopiedAllocas.cpp
