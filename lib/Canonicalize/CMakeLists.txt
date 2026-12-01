@@ -8,6 +8,7 @@ revng_add_analyses_library_internal(
   ComputeAllocaLifetimeStart.cpp
   ExitSSAPass.cpp
   CoalesceCopiedAllocas.cpp
+  DivisionFastPathsPass.cpp
   ExtractValueToGEP.cpp
   FloatFlagComparisonsPass.cpp
   FoldMagicDivisionPass.cpp

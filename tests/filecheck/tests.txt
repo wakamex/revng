@@ -578,6 +578,7 @@ llvm-passes/coalesce-copied-allocas.ll
 llvm-passes/compute-alloca-lifetime-start.ll
 llvm-passes/dagify.ll
 llvm-passes/detect-uninlinable-helpers.ll
+llvm-passes/division-fast-paths.ll
 llvm-passes/early-type-shrinking.ll
 llvm-passes/enforce-single-exit.ll
 llvm-passes/example.ll
