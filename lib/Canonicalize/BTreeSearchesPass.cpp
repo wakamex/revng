@@ -54,9 +54,11 @@ using namespace llvm::PatternMatch;
 //          order, over one or two branches
 //   Descend: height == 0 leaves to NotFound, else
 //            node = load i64 (node + edges_offset + 8 * index) back to Outer
-// The loop nest may only load. After it, only node, height, the index, the
-// counters and computations of them may be used, which the call's results
-// give.
+// The loop nest may only load. After it, values computed from node, height,
+// the index, the counters and what the nest loaded may be used, which are
+// computed again from the call's results; so may a value the descent takes
+// from the end of a node's keys or from a greater key, chosen by whether the
+// index is the node's key count.
 
 static Logger Log("btree-searches");
 
@@ -219,6 +221,9 @@ struct Search {
   BasicBlock *NotFound = nullptr;
   BasicBlock *FoundFrom = nullptr;
   BasicBlock *NotFoundFrom = nullptr;
+  /// When the leaf test is on each path out of the scan, the one after a
+  /// greater key; NotFoundFrom is then the one at the end of the keys
+  BasicBlock *NotFoundFromGreater = nullptr;
   Value *Root = nullptr;
   Value *Height0 = nullptr;
   Value *Key = nullptr;
@@ -228,6 +233,13 @@ struct Search {
   PHINode *Height = nullptr;
   PHINode *Index = nullptr;
   PHINode *DescendIndex = nullptr;
+  /// The block choosing the edge, and its predecessors at the end of a node's
+  /// keys and at a greater key
+  BasicBlock *Descend = nullptr;
+  BasicBlock *FromEnd = nullptr;
+  BasicBlock *FromGreater = nullptr;
+  /// The node's key count
+  LoadInst *Len = nullptr;
   /// The outer loop's other counters, with their steps per level
   SmallVector<std::pair<PHINode *, int64_t>, 2> Counters;
 };
@@ -416,15 +428,53 @@ std::optional<Search> matchSearch(Loop *Outer) {
   if (ScanBr->getSuccessor(WhenTrue ? 0 : 1) != AtEnd)
     return reject(Outer, 24);
 
-  // Descend, with the index from the end of the scan or from a greater key
+  // Descend, with the index from the end of the scan or from a greater key:
+  // either one block tests for a leaf and chooses the index, or each path out
+  // of the scan tests for a leaf and the child block chooses the index
   BasicBlock *FromEnd = nullptr, *FromGreater = nullptr;
-  BasicBlock *Descend = through(AtEnd, FromEnd);
-  if (not Descend or Descend != through(To[Greater], FromGreater))
+  BasicBlock *AfterEnd = through(AtEnd, FromEnd);
+  BasicBlock *AfterGreater = through(To[Greater], FromGreater);
+  if (not AfterEnd or not AfterGreater)
     return reject(Outer, 25);
-  if (not FromEnd)
-    FromEnd = Scan;
-  if (not FromGreater)
-    FromGreater = From[Greater];
+  auto LeafTest = [&](BasicBlock *BB, BasicBlock *&Leaf, BasicBlock *&Next) {
+    auto *Br = dyn_cast<BranchInst>(BB->getTerminator());
+    if (not Br or not Br->isConditional())
+      return false;
+    for (auto [Counter, Step] : S.Counters) {
+      bool WhenZero = false;
+      if (Step == -1 and isZeroTest(Br->getCondition(), Counter, WhenZero)
+          and (not S.Height or S.Height == Counter)) {
+        S.Height = Counter;
+        Leaf = Br->getSuccessor(WhenZero ? 0 : 1);
+        Next = Br->getSuccessor(WhenZero ? 1 : 0);
+        return true;
+      }
+    }
+    return false;
+  };
+  BasicBlock *Descend = nullptr;
+  BasicBlock *AfterLeaf = nullptr;
+  if (AfterEnd == AfterGreater) {
+    Descend = AfterEnd;
+    if (not FromEnd)
+      FromEnd = Scan;
+    if (not FromGreater)
+      FromGreater = From[Greater];
+    if (not LeafTest(Descend, S.NotFound, AfterLeaf))
+      return reject(Outer, 28);
+    S.NotFoundFrom = Descend;
+  } else {
+    BasicBlock *LeafAtGreater = nullptr, *NextAtGreater = nullptr;
+    if (not LeafTest(AfterEnd, S.NotFound, AfterLeaf)
+        or not LeafTest(AfterGreater, LeafAtGreater, NextAtGreater)
+        or LeafAtGreater != S.NotFound or NextAtGreater != AfterLeaf)
+      return reject(Outer, 28);
+    Descend = AfterLeaf;
+    FromEnd = AfterEnd;
+    FromGreater = AfterGreater;
+    S.NotFoundFrom = AfterEnd;
+    S.NotFoundFromGreater = AfterGreater;
+  }
   for (PHINode &Phi : Descend->phis()) {
     if (Phi.getNumIncomingValues() != 2)
       return reject(Outer, 26);
@@ -435,19 +485,12 @@ std::optional<Search> matchSearch(Loop *Outer) {
   }
   if (not S.DescendIndex)
     return reject(Outer, 27);
-  auto *DescendBr = dyn_cast<BranchInst>(Descend->getTerminator());
-  if (not DescendBr or not DescendBr->isConditional())
-    return reject(Outer, 28);
-  for (auto [Counter, Step] : S.Counters)
-    if (Step == -1
-        and isZeroTest(DescendBr->getCondition(), Counter, WhenTrue))
-      S.Height = Counter;
-  if (not S.Height)
-    return reject(Outer, 28);
+  S.Descend = Descend;
+  S.FromEnd = FromEnd;
+  S.FromGreater = FromGreater;
+  S.Len = Len;
   S.Height0 = S.Height->getIncomingValueForBlock(S.Entry);
-  S.NotFound = DescendBr->getSuccessor(WhenTrue ? 0 : 1);
-  S.NotFoundFrom = Descend;
-  if (DescendBr->getSuccessor(WhenTrue ? 1 : 0) != Child
+  if ((S.NotFoundFromGreater ? Descend : AfterLeaf) != Child
       or Outer->contains(S.NotFound))
     return reject(Outer, 29);
 
@@ -539,13 +582,60 @@ bool replace(Loop *Outer, const Search &S) {
 
   // The value V has after the loop nest: computations of the values above are
   // computed again after the call
-  std::function<Value *(Value *)> Mapped = [&](Value *V) -> Value * {
+  std::function<Value *(Value *)> Mapped;
+
+  // Of a value at the end of the keys and one after a greater key, the one the
+  // search ended with: it ended at the end of the keys exactly when the index
+  // is the node's key count
+  Value *Ended = nullptr;
+  auto ByEnd = [&](Value *AtEnd, Value *AtGreater) -> Value * {
+    AtEnd = Mapped(AtEnd);
+    AtGreater = Mapped(AtGreater);
+    if (not AtEnd or not AtGreater)
+      return nullptr;
+    if (not Ended) {
+      Value *Len = Mapped(S.Len);
+      if (not Len)
+        return nullptr;
+      Builder.SetInsertPoint(Search->getTerminator());
+      Ended = Builder.CreateICmpEQ(Index, Builder.CreateZExt(Len, I64));
+    }
+    Builder.SetInsertPoint(Search->getTerminator());
+    return Builder.CreateSelect(Ended, AtEnd, AtGreater);
+  };
+
+  // What a not-found exit's PHINode receives from the loop nest, each once
+  DenseMap<PHINode *, Value *> NotFoundValues;
+  auto NotFoundValue = [&](PHINode &Phi) -> Value * {
+    if (Value *Known = NotFoundValues.lookup(&Phi))
+      return Known;
+    Value *AtEnd = Phi.getIncomingValueForBlock(S.NotFoundFrom);
+    Value *V = S.NotFoundFromGreater ?
+                 ByEnd(AtEnd,
+                       Phi.getIncomingValueForBlock(S.NotFoundFromGreater)) :
+                 Mapped(AtEnd);
+    return V ? NotFoundValues[&Phi] = V : nullptr;
+  };
+
+  Mapped = [&](Value *V) -> Value * {
     auto *I = dyn_cast<Instruction>(V);
     if (not I or not Outer->contains(I))
       return V;
     if (Value *Known = Map.lookup(V))
       return Known;
-    if (not isa<BinaryOperator, CastInst, CmpInst, SelectInst>(I))
+
+    // A value the block choosing the edge takes from the end of the keys or
+    // from a greater key, as a register left from the scan: the scan ended at
+    // the end of the keys exactly when the index is the node's key count
+    if (auto *Phi = dyn_cast<PHINode>(I); Phi and Phi->getParent() == S.Descend) {
+      Value *Chosen = ByEnd(Phi->getIncomingValueForBlock(S.FromEnd),
+                            Phi->getIncomingValueForBlock(S.FromGreater));
+      return Chosen ? Map[V] = Chosen : nullptr;
+    }
+
+    // The loop nest only loads, so a value it loaded is the same loaded again
+    // after the call, and so is what it computed from such values
+    if (not isa<BinaryOperator, CastInst, CmpInst, SelectInst, LoadInst>(I))
       return nullptr;
     Instruction *Copy = I->clone();
     for (Use &Operand : Copy->operands()) {
@@ -571,44 +661,56 @@ bool replace(Loop *Outer, const Search &S) {
         if (auto *Phi = dyn_cast<PHINode>(User);
             Phi and Outer->contains(Phi->getIncomingBlock(U))
             and Phi->getIncomingBlock(U) != S.FoundFrom
-            and Phi->getIncomingBlock(U) != S.NotFoundFrom)
+            and Phi->getIncomingBlock(U) != S.NotFoundFrom
+            and Phi->getIncomingBlock(U) != S.NotFoundFromGreater)
           continue;
         if (not Mapped(&I)) {
+          revng_log(Log,
+                    "Search at " << Outer->getHeader()->getName()
+                                 << " left: " << I.getName()
+                                 << " is used after it");
           Search->eraseFromParent();
           return false;
         }
         Outside.push_back(&U);
       }
-  for (BasicBlock *Exit : { S.Found, S.NotFound })
-    for (PHINode &Phi : Exit->phis())
-      for (unsigned I = 0; I < Phi.getNumIncomingValues(); ++I)
-        if (Outer->contains(Phi.getIncomingBlock(I))
-            and not Mapped(Phi.getIncomingValue(I))) {
-          Search->eraseFromParent();
-          return false;
-        }
+  for (PHINode &Phi : S.Found->phis())
+    if (not Mapped(Phi.getIncomingValueForBlock(S.FoundFrom))) {
+      Search->eraseFromParent();
+      return false;
+    }
+  for (PHINode &Phi : S.NotFound->phis())
+    if (not NotFoundValue(Phi)) {
+      Search->eraseFromParent();
+      return false;
+    }
+
+  // A PHINode gets an entry from the call's block; its entries from the loop
+  // nest go with the nest's blocks, which become unreachable
+  auto FromSearch = [&](PHINode &Phi, Value *V) {
+    Phi.addIncoming(V, Search);
+  };
 
   for (Use *U : Outside)
     U->set(Mapped(U->get()));
   if (S.Found == S.NotFound) {
-    Builder.SetInsertPoint(Search->getTerminator());
     for (PHINode &Phi : S.Found->phis()) {
       Value *IfFound = Mapped(Phi.getIncomingValueForBlock(S.FoundFrom));
-      Value *IfNot = Mapped(Phi.getIncomingValueForBlock(S.NotFoundFrom));
-      Phi.removeIncomingValue(S.NotFoundFrom, false);
-      int I = Phi.getBasicBlockIndex(S.FoundFrom);
-      Phi.setIncomingValue(I, Builder.CreateSelect(IsFound, IfFound, IfNot));
-      Phi.setIncomingBlock(I, Search);
+      Value *IfNot = NotFoundValue(Phi);
+      Builder.SetInsertPoint(Search->getTerminator());
+      FromSearch(Phi, Builder.CreateSelect(IsFound, IfFound, IfNot));
     }
   } else {
-    for (BasicBlock *Exit : { S.Found, S.NotFound }) {
-      BasicBlock *From = Exit == S.Found ? S.FoundFrom : S.NotFoundFrom;
-      for (PHINode &Phi : Exit->phis()) {
-        int I = Phi.getBasicBlockIndex(From);
-        Phi.setIncomingValue(I, Mapped(Phi.getIncomingValue(I)));
-        Phi.setIncomingBlock(I, Search);
-      }
-    }
+    // Computed first, as an entry added to one exit's PHINodes is no use of
+    // the nest's values but the values read are
+    SmallVector<std::pair<PHINode *, Value *>, 8> Entries;
+    for (PHINode &Phi : S.Found->phis())
+      Entries.push_back({ &Phi,
+                          Mapped(Phi.getIncomingValueForBlock(S.FoundFrom)) });
+    for (PHINode &Phi : S.NotFound->phis())
+      Entries.push_back({ &Phi, NotFoundValue(Phi) });
+    for (auto [Phi, V] : Entries)
+      FromSearch(*Phi, V);
   }
   S.Entry->getTerminator()->replaceSuccessorWith(Outer->getHeader(), Search);
   return true;
