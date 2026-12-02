@@ -1675,6 +1675,35 @@ mlir::LogicalResult BitCastOp::canonicalize(BitCastOp Op,
   return mlir::success();
 }
 
+/// A string literal plus a constant within it is the literal's rest, so that
+/// the C shows the text a pointer into pooled read-only data refers to, as
+/// `"USDC-infNone"` for `"helpmdodUSDC-infNone" + 8UL`.
+mlir::LogicalResult PtrAddOp::canonicalize(PtrAddOp Op,
+                                           mlir::PatternRewriter &Rewriter) {
+  unsigned PointerIndex = Op.getPointerOperandIndex();
+  auto Decay = Op->getOperand(PointerIndex).getDefiningOp<DecayOp>();
+  auto Offset = Op->getOperand(1 - PointerIndex).getDefiningOp<ImmediateOp>();
+  auto String = Decay ? Decay.getValue().getDefiningOp<StringOp>() : nullptr;
+  if (not String or not Offset)
+    return mlir::failure();
+
+  auto Array = mlir::cast<ArrayType>(String.getType());
+  llvm::StringRef Text = String.getValue();
+  uint64_t Skip = Offset.getValue().getZExtValue();
+  if (getObjectSize(Array.getElementType()) != 1 or Skip == 0
+      or Skip > Text.size())
+    return mlir::failure();
+
+  Rewriter.setInsertionPoint(Op);
+  auto Rest = Rewriter.create<StringOp>(String.getLoc(),
+                                        ArrayType::get(Array.getElementType(),
+                                                       Array.getElementsCount()
+                                                         - Skip),
+                                        Text.drop_front(Skip));
+  Rewriter.replaceOpWithNewOp<DecayOp>(Op, Op.getType(), Rest);
+  return mlir::success();
+}
+
 mlir::LogicalResult FImmediateOp::verify() {
   const llvm::APFloat &Value = getValue();
 

@@ -970,7 +970,9 @@ def Clift_FCmpGtOp : Clift_ComparisonOp<"fgt">;
 def Clift_FCmpLeOp : Clift_ComparisonOp<"fle">; // codespell:ignore fle
 def Clift_FCmpGeOp : Clift_ComparisonOp<"fge">;
 
-def Clift_PtrAddOp : Clift_PointerArithmeticOp<"ptr_add", [Commutative]>;
+def Clift_PtrAddOp : Clift_PointerArithmeticOp<"ptr_add", [Commutative]> {
+  let hasCanonicalizeMethod = 1;
+}
 def Clift_PtrSubOp : Clift_PointerArithmeticOp<"ptr_sub">;
 
 def Clift_PtrDiffOp : Clift_ExpressionOp<"ptr_diff"> {

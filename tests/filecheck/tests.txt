@@ -71,6 +71,7 @@ clift/canonicalization/label-with-goto.mlir
 clift/canonicalization/float-bit-cast.mlir
 clift/canonicalization/label-without-goto.mlir
 clift/canonicalization/self-assignment.mlir
+clift/canonicalization/string-offset.mlir
 clift/comments/0-import-types/CABIFunctionType.yml
 clift/comments/0-import-types/EnumType.yml
 clift/comments/0-import-types/Extra.yml
