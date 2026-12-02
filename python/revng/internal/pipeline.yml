@@ -440,6 +440,9 @@ branches:
             - float-flag-comparisons
             - three-way-comparisons
             - division-fast-paths
+            # Before bdce and instsimplify, which then fold the flags tests
+            # that read no parity
+            - parity-flag-values
             # Drop the bits nothing reads, such as a register's upper bits kept
             # beside a byte written to it, and fold what that leaves
             - bdce

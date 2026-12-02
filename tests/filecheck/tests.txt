@@ -607,6 +607,7 @@ llvm-passes/peephole-opt-for-decompilation.ll
 llvm-passes/remove-extractvalues.ll
 llvm-passes/scope-graph-dumper.ll
 llvm-passes/select-scope.ll
+llvm-passes/parity-flag-values.ll
 llvm-passes/simplify-comparisons.ll
 llvm-passes/slim-down-helpers-module-constants.ll
 llvm-passes/slim-down-helpers-module.ll
