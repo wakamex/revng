@@ -31,6 +31,8 @@ using namespace llvm;
 // outcome goes to, and replaces the switch with branches on `a < b` and
 // `a > b`, or with one branch on the comparison that tells two destinations
 // apart, so the C reads `if (x < key) ... else if (x > key) ... else ...`.
+// A conditional branch on such a value, as a loop scanning keys tests
+// `ordering == 1`, branches on the one comparison true for the same outcomes.
 
 namespace {
 
@@ -151,6 +153,7 @@ public:
 
 private:
   bool rewrite(SwitchInst *Switch);
+  bool rewrite(BranchInst *Branch);
 };
 
 } // namespace
@@ -165,14 +168,100 @@ static RegisterPass<ThreeWayComparisonsPass>
 
 bool ThreeWayComparisonsPass::runOnFunction(Function &F) {
   SmallVector<SwitchInst *, 8> Switches;
-  for (BasicBlock &BB : F)
+  SmallVector<BranchInst *, 8> Branches;
+  for (BasicBlock &BB : F) {
     if (auto *Switch = dyn_cast<SwitchInst>(BB.getTerminator()))
       Switches.push_back(Switch);
+    else if (auto *Branch = dyn_cast<BranchInst>(BB.getTerminator()))
+      if (Branch->isConditional())
+        Branches.push_back(Branch);
+  }
 
   bool Changed = false;
   for (SwitchInst *Switch : Switches)
     Changed |= rewrite(Switch);
+  for (BranchInst *Branch : Branches)
+    Changed |= rewrite(Branch);
   return Changed;
+}
+
+// A branch on a value computed from comparisons of one pair, such as
+// `((a > b) + -(a < b)) == 1`, branches on the comparison that holds for the
+// same outcomes, here `a > b`; the value stays where something else reads it
+bool ThreeWayComparisonsPass::rewrite(BranchInst *Branch) {
+  Value *Condition = Branch->getCondition();
+  const DataLayout &DL = Branch->getModule()->getDataLayout();
+
+  // The condition compares a value computed from the pair with a constant, as
+  // `ordering == 1`, or is computed from the pair's comparisons itself
+  Value *Computed = Condition;
+  auto *Test = dyn_cast<ICmpInst>(Condition);
+  Constant *Against = nullptr;
+  if (Test and isa<Constant>(Test->getOperand(1))) {
+    Computed = Test->getOperand(0);
+    Against = cast<Constant>(Test->getOperand(1));
+  }
+
+  Comparison C;
+  SmallPtrSet<Instruction *, 16> Seen;
+  unsigned Budget = 32;
+  // A comparison of the pair itself is already the plainest
+  if (not collect(Computed, C, Seen, Budget) or not C.A
+      or (not Against and C.Computation.size() == 1))
+    return false;
+
+  unsigned Holds = 0;
+  for (Outcome O : { Less, Equal, Greater }) {
+    Constant *Value = evaluate(C, Computed, O, DL);
+    if (Value and Against)
+      Value = ConstantFoldCompareInstOperands(Test->getPredicate(),
+                                              Value,
+                                              Against,
+                                              DL);
+    auto *Bit = dyn_cast_or_null<ConstantInt>(Value);
+    if (not Bit)
+      return false;
+    if (Bit->isOne())
+      Holds |= 1 << O;
+  }
+
+  // The comparison true for exactly the outcomes in Holds
+  using P = CmpInst::Predicate;
+  std::optional<P> Unsigned;
+  switch (Holds) {
+  case 1 << Less:
+    Unsigned = CmpInst::ICMP_ULT;
+    break;
+  case 1 << Equal:
+    Unsigned = CmpInst::ICMP_EQ;
+    break;
+  case 1 << Greater:
+    Unsigned = CmpInst::ICMP_UGT;
+    break;
+  case (1 << Less) | (1 << Greater):
+    Unsigned = CmpInst::ICMP_NE;
+    break;
+  case (1 << Less) | (1 << Equal):
+    Unsigned = CmpInst::ICMP_ULE;
+    break;
+  case (1 << Equal) | (1 << Greater):
+    Unsigned = CmpInst::ICMP_UGE;
+    break;
+  default:
+    // Always or never: the branch's other passes fold it
+    return false;
+  }
+  P Predicate = C.Signed and ICmpInst::isRelational(*Unsigned) ?
+                  ICmpInst::getSignedPredicate(*Unsigned) :
+                  *Unsigned;
+  IRBuilder<> Builder(Branch);
+  Branch->setCondition(Builder.CreateICmp(Predicate, C.A, C.B));
+  if (Against and Test->use_empty())
+    Test->eraseFromParent();
+  for (Instruction *I : llvm::reverse(C.Computation))
+    if (I->use_empty())
+      I->eraseFromParent();
+  return true;
 }
 
 bool ThreeWayComparisonsPass::rewrite(SwitchInst *Switch) {

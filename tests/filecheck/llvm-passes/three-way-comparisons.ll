@@ -69,3 +69,31 @@ other:
   %r = phi i64 [ 7, %entry ], [ 7, %entry ]
   ret i64 %r
 }
+
+; In @branch, a loop scanning keys branches on `ordering == 1`, the ordering
+; of a key and k, and also reads the ordering after the branch: the branch
+; tests a > k, true for the same outcome, and the ordering stays for its
+; other reader.
+
+; CHECK-LABEL: define i8 @branch(
+; CHECK: [[GT:%[0-9]+]] = icmp ugt i64 %a, %k
+; CHECK-NEXT: br i1 [[GT]], label %again, label %done
+; CHECK: done:
+; CHECK-NEXT: ret i8 %c
+
+define i8 @branch(i64 %a, i64 %k) {
+entry:
+  %gt = icmp ugt i64 %a, %k
+  %lt = icmp ult i64 %a, %k
+  %g = zext i1 %gt to i8
+  %l = sext i1 %lt to i8
+  %c = add i8 %g, %l
+  %one = icmp eq i8 %c, 1
+  br i1 %one, label %again, label %done
+
+again:
+  ret i8 7
+
+done:
+  ret i8 %c
+}
