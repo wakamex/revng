@@ -14,6 +14,7 @@
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/Function.h"
 #include "llvm/IR/IRBuilder.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Metadata.h"
 #include "llvm/IR/Module.h"
@@ -54,6 +55,10 @@ using namespace llvm::PatternMatch;
 //          order, over one or two branches
 //   Descend: height == 0 leaves to NotFound, else
 //            node = load i64 (node + edges_offset + 8 * index) back to Outer
+// After the call, a load or store at a slot of the node it returns, at
+// node + offset + stride * index, takes its address from
+// btree_slot(node, index, offset, stride).
+//
 // The loop nest may only load. After it, values computed from node, height,
 // the index, the counters and what the nest loaded may be used, which are
 // computed again from the call's results; so may a value the descent takes
@@ -716,6 +721,78 @@ bool replace(Loop *Outer, const Search &S) {
   return true;
 }
 
+/// The helper returning the address of a slot of a node a search returned
+Function *slotFunction(Module *M) {
+  if (Function *F = M->getFunction("btree_slot"))
+    return F;
+  auto *I64 = Type::getInt64Ty(M->getContext());
+  auto *Type = FunctionType::get(I64, { I64, I64, I64, I64 }, false);
+  auto *F = Function::Create(Type,
+                             GlobalValue::ExternalLinkage,
+                             "btree_slot",
+                             M);
+  F->setDoesNotAccessMemory();
+  F->setWillReturn();
+  F->setDoesNotThrow();
+  return F;
+}
+
+/// Loads and stores at node + offset + stride * index, the node and the index
+/// a search's call returned, as a key's or a value's slot, take their address
+/// from btree_slot(node, index, offset, stride), so the C names the slot
+bool nameSlots(Function &F) {
+  // The node and index fields of each search's result
+  DenseMap<Value *, std::pair<CallInst *, unsigned>> Fields;
+  for (Instruction &I : instructions(F))
+    if (auto *Extract = dyn_cast<ExtractValueInst>(&I))
+      if (auto *Call = dyn_cast<CallInst>(Extract->getAggregateOperand()))
+        if (Function *Callee = Call->getCalledFunction();
+            Callee and Callee->getName().starts_with("btree_search_")
+            and Extract->getNumIndices() == 1)
+          Fields[Extract] = { Call, Extract->getIndices()[0] };
+
+  bool Changed = false;
+  for (Instruction &I : llvm::make_early_inc_range(instructions(F))) {
+    Value *Pointer = nullptr;
+    if (auto *Load = dyn_cast<LoadInst>(&I))
+      Pointer = Load->getPointerOperand();
+    else if (auto *Store = dyn_cast<StoreInst>(&I))
+      Pointer = Store->getPointerOperand();
+    if (not Pointer or not isa<IntToPtrInst>(Pointer))
+      continue;
+    Linear Address = decompose(Pointer);
+    if (Address.Terms.size() != 2)
+      continue;
+    Value *Node = nullptr, *Index = nullptr;
+    int64_t Stride = 0;
+    CallInst *Search = nullptr;
+    for (auto [V, K] : Address.Terms) {
+      auto It = Fields.find(V);
+      if (It == Fields.end() or (Search and Search != It->second.first))
+        break;
+      Search = It->second.first;
+      if (It->second.second == 1 and K == 1)
+        Node = V;
+      else if (It->second.second == 3 and K > 0)
+        Index = V, Stride = K;
+    }
+    if (not Node or not Index)
+      continue;
+    IRBuilder<> Builder(&I);
+    auto *I64 = Builder.getInt64Ty();
+    Value *Slot = Builder.CreateCall(slotFunction(F.getParent()),
+                                     { Node,
+                                       Index,
+                                       ConstantInt::getSigned(I64,
+                                                              Address.Constant),
+                                       ConstantInt::get(I64, Stride) });
+    I.replaceUsesOfWith(Pointer,
+                        Builder.CreateIntToPtr(Slot, Pointer->getType()));
+    Changed = true;
+  }
+  return Changed;
+}
+
 class BTreeSearchesPass : public FunctionPass {
 public:
   static char ID;
@@ -734,8 +811,10 @@ public:
     bool Changed = false;
     for (auto &[L, S] : Searches)
       Changed |= replace(L, S);
-    if (Changed)
+    if (Changed) {
       removeUnreachableBlocks(F);
+      nameSlots(F);
+    }
     return Changed;
   }
 };

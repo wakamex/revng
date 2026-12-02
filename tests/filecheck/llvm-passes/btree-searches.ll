@@ -139,6 +139,7 @@ missing:
 ; CHECK: [[R:%[0-9]+]] = call { i64, i64, i64, i64 } @btree_search_u64(i64 %root, i64 %height, i64 %key, i64 98, i64 8, i64 112)
 ; CHECK: select i1
 ; CHECK-NOT: phi i64 [ 0,
+; CHECK: call i64 @btree_slot(i64 {{%[0-9]+}}, i64 {{%[0-9]+}}, i64 100, i64 1)
 ; CHECK: ret i64
 
 define i64 @two_leaf_tests(i64 %root, i64 %height, i64 %key) {
