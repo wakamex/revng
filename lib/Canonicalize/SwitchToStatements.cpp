@@ -17,6 +17,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/iterator_range.h"
@@ -1017,6 +1018,22 @@ AnalysisKey AvailableExpressionsAnalysis::Key = {};
 
 using AEA = AvailableExpressionsAnalysis;
 
+/// How many instructions compute \p V, counting each once, up to a bound
+static unsigned addressCost(Value *V) {
+  SmallVector<Value *, 8> Worklist{ V };
+  SmallPtrSet<Value *, 8> Seen;
+  unsigned Cost = 0;
+  while (not Worklist.empty() and Cost < 8) {
+    auto *I = dyn_cast<Instruction>(Worklist.pop_back_val());
+    if (not I or isa<AllocaInst, PHINode, CallInst>(I) or not Seen.insert(I).second)
+      continue;
+    ++Cost;
+    for (Value *Operand : I->operands())
+      Worklist.push_back(Operand);
+  }
+  return Cost;
+}
+
 class InstructionToSerializePicker
   : public AnalysisInfoMixin<InstructionToSerializePicker> {
   friend llvm::AnalysisInfoMixin<InstructionToSerializePicker>;
@@ -1092,6 +1109,18 @@ private:
     // If I has already been picked we'de done.
     if (isPicked(I)) {
       revng_log(Log, "I isPicked");
+      rc_return;
+    }
+
+    // A load used more than once whose address takes several instructions to
+    // compute gets a variable of its own, where it is: printed where it is
+    // used, its whole address would repeat at every use, as a token row's byte
+    // read thirty times in hl-node's usdc_value_of_token_amount
+    if (auto *Load = dyn_cast<LoadInst>(I);
+        Load and I == MemoryRead and I->getNumUses() >= 2
+        and addressCost(Load->getPointerOperand()) >= 3) {
+      revng_log(Log, "I is a load used often at a long address");
+      pick(I);
       rc_return;
     }
 
