@@ -842,6 +842,18 @@ BestTraversalChooser::computeBestTraversal(ExpressionOpInterface
   // `BasePointerType` into an implicit array (`p[i]` rewrite).
   auto BaseType = deriveBaseType(Arithmetic.BasePointer);
 
+  // A constant offset from a pointer to a `generic` integer is a field of a
+  // type nobody recovered, not an element of an array: `p[13]` on a
+  // `generic64_t *` hides the byte offset 0x68 the reader matches against
+  // other accesses, so the byte arithmetic is kept.
+  if (Arithmetic.Offset.LinearCombination.empty()) {
+    auto Pointee = unwrapped_cast<PointerType>(Arithmetic.BasePointer.getType())
+                     .getPointeeType();
+    auto Integer = unwrapped_dyn_cast<clift::IntegerType>(Pointee);
+    if (Integer and Integer.getKind() == IntegerKind::Generic)
+      return std::nullopt;
+  }
+
   // It may be that the `PointerToReplace` points to a `void 0` type, in that
   // case we cannot provide a `Traversal` for sure
   if (getObjectSizeOrZero(BaseType) == 0) {

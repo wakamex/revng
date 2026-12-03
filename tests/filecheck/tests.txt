@@ -117,6 +117,7 @@ clift/emit-field-accesses/array-three-levels-offset.mlir
 clift/emit-field-accesses/common-strides-selection.mlir
 clift/emit-field-accesses/inherited-const.mlir
 clift/emit-field-accesses/negative-stride-and-offset-no-rewrite.mlir
+clift/emit-field-accesses/pointer-generic-constant-offset.mlir
 clift/emit-field-accesses/struct-array-field-no-traverse.mlir
 clift/emit-field-accesses/struct-array-field-target.mlir
 clift/emit-field-accesses/struct-base-access-leftover.mlir
