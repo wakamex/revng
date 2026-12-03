@@ -109,6 +109,7 @@ analysis-lists:
       - detect-c-strings
       - analyze-data-layout
       - convert-functions-to-cabi
+      - narrow-return-values
     description: |
       The initial auto analysis that should be run to automatically detect functions and types
 
@@ -430,6 +431,13 @@ branches:
               The produced data structures are the result of merging the
               information obtained from each function interprocedurally.
             containers: [binaries-container, llvm-functions]
+          - analysis: narrow-return-values
+            description: |-
+              This analysis narrows to 8 bits the return values, and 64-bit
+              fields of returned structs, that no direct caller reads beyond
+              their low byte, such as a flag set in the low byte of a register
+              whose other bits are left as they were.
+            containers: [llvm-functions]
   clift-functions:
     from: segregate-stack-accesses
     tasks:

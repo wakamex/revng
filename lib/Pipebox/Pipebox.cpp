@@ -4,6 +4,7 @@
 
 #include "revng/ABI/Analyses/ConvertFunctionsToCABI.h"
 #include "revng/ABI/Analyses/ConvertFunctionsToRaw.h"
+#include "revng/ABI/Analyses/NarrowReturnValues.h"
 #include "revng/Canonicalize/FixPointerSize.h"
 #include "revng/Canonicalize/SimplifySwitch.h"
 #include "revng/Canonicalize/SwitchToStatements.h"
@@ -168,6 +169,7 @@ REGISTER(Analysis, ConvertFunctionsToCABI);
 REGISTER(Analysis, ConvertFunctionsToRaw);
 REGISTER(Analysis, DetectABI);
 REGISTER(Analysis, revng::pypeline::analyses::DetectCStrings);
+REGISTER(Analysis, revng::pypeline::analyses::NarrowReturnValues);
 REGISTER(Analysis, DetectStackSize);
 REGISTER(Analysis, EditByName);
 REGISTER(Analysis, EditCBody);
