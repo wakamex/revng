@@ -15,7 +15,7 @@
 #include "llvm/IR/Module.h"
 #include "llvm/IR/PatternMatch.h"
 
-#include "revng/ABI/Analyses/NarrowReturnValues.h"
+#include "revng/ABI/Analyses/NarrowPrototypes.h"
 #include "revng/Model/Binary.h"
 #include "revng/Model/CABIFunctionDefinition.h"
 #include "revng/Model/IRHelpers.h"
@@ -36,6 +36,15 @@ using namespace llvm::PatternMatch;
 // returned struct, that callers read only the low byte of to 8 bits in the
 // model; the passes before the C then drop what computed the other bits.
 //
+// An argument is narrowed the same way from what the function itself reads of
+// it: DemandedBits of each use, or, where the function passes the argument
+// on unchanged to another function, what that function reads of it, solved
+// over all functions. A 64-bit argument read only as its low byte becomes 8
+// bits wide, and trailing arguments nothing reads are dropped, so callers stop
+// computing what they passed, as a register a loop merged a flag into that
+// two functions pass on unread. An argument in the middle keeps its place, as
+// later ones are placed by position.
+//
 // A caller stores a returned struct into a stack slot and loads its fields;
 // the bits of a load that matter are what DemandedBits says the function uses
 // of it. A function whose address is used for anything but a direct call
@@ -44,7 +53,7 @@ using namespace llvm::PatternMatch;
 // kept in data, such as a vtable's, is not seen: for a value this narrows,
 // the other bits are what the register held before, in the binary too.
 
-static Logger Log("narrow-return-values");
+static Logger Log("narrow-prototypes");
 
 namespace {
 
@@ -104,13 +113,55 @@ offsetFrom(Value *Pointer, Value *Base, const DataLayout &DL) {
   return std::nullopt;
 }
 
-/// Record what \p Caller uses of each direct call's return value
-void gather(Function &Caller, std::map<const Function *, Demand> &Demands) {
+/// What a function reads of each of its arguments itself, and the callee
+/// arguments it passes each one to unchanged
+struct ArgumentUse {
+  std::vector<APInt> Own;
+  /// For each argument, the callees' entries and argument indices
+  std::vector<std::vector<std::pair<MetaAddress, unsigned>>> PassedTo;
+};
+
+/// Record what \p Caller uses of each direct call's return value, and of its
+/// own arguments
+void gather(Function &Caller,
+            std::map<const Function *, Demand> &Demands,
+            std::map<MetaAddress, ArgumentUse> &Arguments) {
   if (Caller.isDeclaration())
     return;
   DominatorTree DT(Caller);
   AssumptionCache AC(Caller);
   DemandedBits DB(Caller, AC, DT);
+
+  MetaAddress Self = getMetaAddressMetadata(&Caller, FunctionEntryMDName);
+  if (Self.isValid()) {
+    ArgumentUse &Use = Arguments[Self];
+    for (Argument &A : Caller.args()) {
+      unsigned Width = A.getType()->isIntegerTy() ?
+                         A.getType()->getIntegerBitWidth() :
+                         64;
+      APInt Own(Width, 0);
+      std::vector<std::pair<MetaAddress, unsigned>> Passed;
+      for (llvm::Use &U : A.uses()) {
+        auto *Call = dyn_cast<CallInst>(U.getUser());
+        Function *Callee = Call ? Call->getCalledFunction() : nullptr;
+        MetaAddress Target = Callee ? getMetaAddressMetadata(Callee,
+                                                            FunctionEntryMDName) :
+                                      MetaAddress::invalid();
+        if (Call and Call->isArgOperand(&U) and Target.isValid()) {
+          Passed.push_back({ Target, Call->getArgOperandNo(&U) });
+          continue;
+        }
+        // DemandedBits answers for users with an integer result; a store, a
+        // return or another call reads all of it
+        if (A.getType()->isIntegerTy() and U.getUser()->getType()->isIntegerTy())
+          Own |= DB.getDemandedBits(&U);
+        else
+          Own.setAllBits();
+      }
+      Use.Own.push_back(Own);
+      Use.PassedTo.push_back(std::move(Passed));
+    }
+  }
 
   // The stack slots each call's returned struct is stored in
   std::map<AllocaInst *, SmallVector<const Function *, 2>> Slots;
@@ -206,19 +257,21 @@ bool narrow(model::UpcastableType &Type) {
 
 namespace revng::pypeline::analyses {
 
-llvm::Error NarrowReturnValues::run(Model &Model,
-                                    const Request &Incoming,
-                                    llvm::StringRef Configuration,
-                                    LLVMFunctionContainer &Modules) {
+llvm::Error NarrowPrototypes::run(Model &Model,
+                                  const Request &Incoming,
+                                  llvm::StringRef Configuration,
+                                  LLVMFunctionContainer &Modules) {
   model::Binary &Binary = *Model.get().get();
 
-  // What callers use, by the address of the function they call
+  // What callers use, by the address of the function they call, and what each
+  // function reads of its arguments
   std::map<MetaAddress, Demand> ByEntry;
+  std::map<MetaAddress, ArgumentUse> Arguments;
   for (const ObjectID *Object : Incoming[0]) {
     llvm::Module &M = Modules.getModule(*Object);
     std::map<const Function *, Demand> Demands;
     for (Function &F : M)
-      gather(F, Demands);
+      gather(F, Demands, Arguments);
     for (auto &[F, D] : Demands) {
       MetaAddress Entry = getMetaAddressMetadata(F, FunctionEntryMDName);
       if (not Entry.isValid())
@@ -229,6 +282,29 @@ llvm::Error NarrowReturnValues::run(Model &Model,
         Total.Bits.resize(D.Bits.size());
       Total.Bits |= D.Bits;
     }
+  }
+
+  // An argument passed on unchanged is read as much as the argument it
+  // becomes: grow each argument's bits by its callees' until nothing changes.
+  // A callee or an argument index without its own record reads everything.
+  std::map<MetaAddress, std::vector<APInt>> Reads;
+  for (auto &[Entry, Use] : Arguments)
+    Reads[Entry] = Use.Own;
+  for (bool Changed = true; Changed;) {
+    Changed = false;
+    for (auto &[Entry, Use] : Arguments)
+      for (unsigned I = 0; I < Use.PassedTo.size(); ++I)
+        for (auto [Callee, Index] : Use.PassedTo[I]) {
+          APInt &Mine = Reads[Entry][I];
+          APInt Before = Mine;
+          auto It = Reads.find(Callee);
+          if (It == Reads.end() or Index >= It->second.size()
+              or It->second[Index].getBitWidth() != Mine.getBitWidth())
+            Mine.setAllBits();
+          else
+            Mine |= It->second[Index];
+          Changed |= Mine != Before;
+        }
   }
 
   // How many functions share each prototype, and prototypes each struct
@@ -250,63 +326,106 @@ llvm::Error NarrowReturnValues::run(Model &Model,
     return Binary.recordNewType(std::move(Original));
   };
 
-  unsigned Narrowed = 0;
+  auto IsWide = [](const model::UpcastableType &Type) {
+    auto *Primitive = llvm::dyn_cast<model::PrimitiveType>(Type.get());
+    return Primitive and Primitive->Size() == 8
+           and Primitive->PrimitiveKind() != model::PrimitiveKind::Float;
+  };
+
+  unsigned NarrowedReturns = 0, NarrowedArguments = 0, Dropped = 0;
   for (model::Function &F : Binary.Functions()) {
     auto *CABI = llvm::dyn_cast_or_null<model::CABIFunctionDefinition>(
       F.prototype());
-    if (not CABI or CABI->ReturnType().isEmpty())
+    if (not CABI)
       continue;
-    auto It = ByEntry.find(F.Entry());
-    if (It == ByEntry.end() or It->second.Unknown)
-      continue;
-    const Demand &D = It->second;
 
-    // What can narrow: the return value, or the struct's fields
-    auto *Return = CABI->ReturnType().get();
-    auto *Struct = llvm::dyn_cast_or_null<model::StructDefinition>(
-      CABI->ReturnType()->skipToDefinition());
-    auto Narrows = [&](uint64_t Offset, const model::UpcastableType &Type) {
-      auto *Primitive = llvm::dyn_cast<model::PrimitiveType>(Type.get());
-      // Callers read its low byte and nothing more: a value nobody reads
-      // stays as it is
-      return Primitive and Primitive->Size() == 8
-             and D.usesAny(Offset * 8, 8)
-             and not D.usesBeyond(Offset * 8, 64, 8);
-    };
-    bool Any = false;
-    if (llvm::isa<model::PrimitiveType>(Return))
-      Any = Narrows(0, CABI->ReturnType());
-    else if (Struct)
-      for (const model::StructField &Field : Struct->Fields())
-        Any |= Narrows(Field.Offset(), Field.Type());
-    if (not Any)
+    // The return value, or the struct's fields, that callers read only the
+    // low byte of; a value nobody reads stays as it is
+    const model::StructDefinition *Struct = nullptr;
+    std::set<uint64_t> ReturnOffsets;
+    if (auto It = ByEntry.find(F.Entry());
+        not CABI->ReturnType().isEmpty() and It != ByEntry.end()
+        and not It->second.Unknown) {
+      const Demand &D = It->second;
+      auto Narrows = [&](uint64_t Offset, const model::UpcastableType &Type) {
+        return IsWide(Type) and D.usesAny(Offset * 8, 8)
+               and not D.usesBeyond(Offset * 8, 64, 8);
+      };
+      Struct = llvm::dyn_cast_or_null<model::StructDefinition>(
+        CABI->ReturnType()->skipToDefinition());
+      if (llvm::isa<model::PrimitiveType>(CABI->ReturnType().get())) {
+        if (Narrows(0, CABI->ReturnType()))
+          ReturnOffsets.insert(0);
+      } else if (Struct) {
+        for (const model::StructField &Field : Struct->Fields())
+          if (Narrows(Field.Offset(), Field.Type()))
+            ReturnOffsets.insert(Field.Offset());
+      }
+    }
+
+    // The arguments the function reads only the low byte of, and the trailing
+    // ones it does not read at all, when its IR has one argument for each
+    std::set<uint64_t> ArgumentIndices;
+    uint64_t KeepArguments = CABI->Arguments().size();
+    if (auto It = Reads.find(F.Entry());
+        It != Reads.end() and It->second.size() == CABI->Arguments().size()) {
+      const std::vector<APInt> &Read = It->second;
+      for (const model::Argument &Argument : CABI->Arguments()) {
+        const APInt &Bits = Read[Argument.Index()];
+        if (IsWide(Argument.Type()) and Bits.getBitWidth() == 64
+            and not Bits.isZero() and Bits.getActiveBits() <= 8)
+          ArgumentIndices.insert(Argument.Index());
+      }
+      while (KeepArguments > 0) {
+        const model::Argument &Last = CABI->Arguments().at(KeepArguments - 1);
+        if (not IsWide(Last.Type()) or not Read[KeepArguments - 1].isZero())
+          break;
+        --KeepArguments;
+      }
+    }
+    bool DropsArguments = KeepArguments < CABI->Arguments().size();
+    if (ReturnOffsets.empty() and ArgumentIndices.empty() and not DropsArguments)
       continue;
 
     // A function sharing its prototype or its struct gets copies of its own
-    model::CABIFunctionDefinition *Target = const_cast<
-      model::CABIFunctionDefinition *>(CABI);
-    if (Users[CABI] > 1 or (Struct and Returned[Struct] > 1)) {
+    auto *Target = const_cast<model::CABIFunctionDefinition *>(CABI);
+    bool CopyStruct = Struct and not ReturnOffsets.empty()
+                      and Returned[Struct] > 1;
+    if (Users[CABI] > 1 or CopyStruct) {
       auto &&[Definition, Type] = Copy(*CABI);
       Target = llvm::cast<model::CABIFunctionDefinition>(&Definition);
       F.Prototype() = Type;
-      if (Struct) {
+      if (Struct and not ReturnOffsets.empty()) {
         auto &&[StructCopy, StructType] = Copy(*Struct);
         Target->ReturnType() = StructType;
         Struct = llvm::cast<model::StructDefinition>(&StructCopy);
       }
     }
 
-    if (llvm::isa<model::PrimitiveType>(Target->ReturnType().get())) {
-      Narrowed += narrow(Target->ReturnType());
-    } else if (Struct) {
-      auto &Fields = const_cast<model::StructDefinition *>(Struct)->Fields();
-      for (model::StructField &Field : Fields)
-        if (Narrows(Field.Offset(), Field.Type()))
-          Narrowed += narrow(Field.Type());
+    if (not ReturnOffsets.empty()) {
+      if (llvm::isa<model::PrimitiveType>(Target->ReturnType().get())) {
+        NarrowedReturns += narrow(Target->ReturnType());
+      } else {
+        auto &Fields = const_cast<model::StructDefinition *>(Struct)->Fields();
+        for (model::StructField &Field : Fields)
+          if (ReturnOffsets.contains(Field.Offset()))
+            NarrowedReturns += narrow(Field.Type());
+      }
     }
-    revng_log(Log, "Narrowed the return value of " << F.Entry().toString());
+    for (model::Argument &Argument : Target->Arguments())
+      if (ArgumentIndices.contains(Argument.Index())
+          and Argument.Index() < KeepArguments)
+        NarrowedArguments += narrow(Argument.Type());
+    while (Target->Arguments().size() > KeepArguments) {
+      Target->Arguments().erase(Target->Arguments().size() - 1);
+      ++Dropped;
+    }
+    revng_log(Log, "Narrowed the prototype of " << F.Entry().toString());
   }
-  revng_log(Log, "Narrowed " << Narrowed << " return values and fields");
+  revng_log(Log,
+            "Narrowed " << NarrowedReturns << " return values and fields, "
+                        << NarrowedArguments << " arguments, dropped "
+                        << Dropped << " unread trailing arguments");
   return llvm::Error::success();
 }
 

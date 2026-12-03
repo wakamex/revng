@@ -6,7 +6,7 @@ revng_add_analyses_library_internal(
   revngABI
   Analyses/ConvertFunctionsToCABI.cpp
   Analyses/ConvertFunctionsToRaw.cpp
-  Analyses/NarrowReturnValues.cpp
+  Analyses/NarrowPrototypes.cpp
   DefaultFunctionPrototype.cpp
   FunctionType/Conversion.cpp
   FunctionType/Layout.cpp
