@@ -192,6 +192,14 @@ public:
     revng_assert(verify());
   }
 
+  /// \return whether \p Span shares a byte with a span already recorded
+  bool overlaps(const OffsetRange &Span) const {
+    auto It = Map.lower_bound(Span.Start);
+    if (It != Map.end() and It->first < Span.End)
+      return true;
+    return It != Map.begin() and std::prev(It)->second.first > Span.Start;
+  }
+
   void recordSpan(const StackSpan &Span, Value *BaseAddress) {
     OffsetRange NewRange{ static_cast<int64_t>(Span.Offset),
                           static_cast<int64_t>(Span.Offset + Span.Size) };
@@ -1965,7 +1973,10 @@ SegregateFunctionStack::handleCallSite(llvm::CallInst *SSACSCall,
     ReturnValuePointer = IntAddress;
 
     if (HasSPTAR) {
-      if (CallSite.StackReturnValueRange.has_value()) {
+      // A return value the prototype makes larger than the storage the
+      // caller passes can reach into the stack arguments of the call
+      if (CallSite.StackReturnValueRange.has_value()
+          and not Redirector.overlaps(*CallSite.StackReturnValueRange)) {
         // StackReturnValueRange is already relative to the initial value
         // of the stack pointer
         Redirector.recordSpan(*CallSite.StackReturnValueRange, IntAddress);
