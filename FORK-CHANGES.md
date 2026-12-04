@@ -8,6 +8,8 @@ Corpus results cited below, such as how many functions of a Rust corpus agree wi
 
 Mass-testing results cited below come from the fork's campaigns with rev.ng's own harness and mass.rev.ng's configuration: m55 and m57 ran fork runtimes before and after the crash fixes of items 154 and 162 to 165 on 1,574 Ubuntu binaries and 200 Fedora 45 ones, and the per-binary results, beside upstream `develop`'s and mass.rev.ng's, are at [mass.waka.mx](https://mass.waka.mx). Between m55 and m57, crashes fell from 27 to 2 and other failures from 25 to 2; the 4 left are in libtcg.
 
+Each item's standing against upstream `develop` is in [`fork/upstream-status.tsv`](fork/upstream-status.tsv): its commits, its FileCheck tests and its size in lines of code and of test, computed from this file and git by [`fork/upstream_status.py`](fork/upstream_status.py); whether its tests fail on a given `develop` (`fails` means the bug it fixes is still there), from `fork/upstream_status.py --check`; and, kept by hand, its impact in one line, its state (candidate, shortlisted, offered, picked, pr-open, merged, dropped, fork-only) and why. Rerun the check whenever `develop` moves, and confirm a `fails` is the bug, not a printing difference, before offering the item.
+
 ## How the changes are rated
 
 Each change has two estimates, out of 100, of its prospects for upstream rev.ng.
