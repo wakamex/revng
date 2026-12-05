@@ -410,6 +410,7 @@ Programs protected by junk code, such as the Warcraft III 3.0.1 client, fill the
 | 144 | Tests expect the C upstream's floating point support emits, and free's prototype from the prototypes database | infrastructure | tests | 20 | n/a |
 | 150 | `-progress-memory` exposes the open tasks to an external monitor | diagnostics | support (Progress) | 25 | 90 |
 | 178 | MLIR pipes name the pass after which a function's IR fails verification, and log each function after every pass | diagnostics | MLIR pipes | 40 | 90 |
+| 181 | PushDownPointers reports progress over the parents it visits | diagnostics | data layout analysis | 30 | 95 |
 | 179 | `-dla-this-classes` gives the first arguments of a named class's functions one type | experiment (type quality) | data layout analysis | 35 | 60 |
 
 36. [`8a1572c6c`](https://github.com/wakamex/revng/commit/8a1572c6cc553efb077403c84d570ea32e1ea273), [`d00414744`](https://github.com/wakamex/revng/commit/d0041474451d129ff45bf8473b3f5ae6a56dc5c3): every rebuild currently discards all project caches
@@ -428,6 +429,7 @@ Programs protected by junk code, such as the Warcraft III 3.0.1 client, fill the
 144. [`ac22ec3ee`](https://github.com/wakamex/revng/commit/ac22ec3ee4c587c72c73f5cad693653317098a25), [`0b1d79c7a`](https://github.com/wakamex/revng/commit/0b1d79c7afd1af41e9d9807fdebf3129a5f66c92)
 150. [`b4f4d793e`](https://github.com/wakamex/revng/commit/b4f4d793e1f561154c3c23295f067e9781b615fc): `-progress-memory` keeps the main thread's open tasks in `revng_progress_mirror`, exported from librevngSupport.so, which the whole-image monitor reads from /proc/PID/mem by symbol name: every level of nesting, such as `[3675/112575] 0x2b5e3c0` in emit-c, without the trace, which whole-image runs limit to three levels
 178. [`8ceb3bc4e`](https://github.com/wakamex/revng/commit/8ceb3bc4e237a7ea00d752debd34a1944ea5cd81), [`10214736c`](https://github.com/wakamex/revng/commit/10214736c7eba398f0f9999417e567729a5815e4): an MLIR pipe names the pass after which a function's IR fails verification, and the `mlir-pipe-ir` logger prints each function after every pass
+181. [`78acfcde6`](https://github.com/wakamex/revng/commit/78acfcde65cfb2973eaa3308b4fc6300d94a012c): the step manager already names each data layout step as a task; on Warcraft III 3.0.1 PushDownPointers ran for hours recomputing a 36,898-node component with no counter inside it, so a monitored run could not tell how far it had come; it advances a task every 1,024 parents; data layout tests and the 646-test filecheck suite pass
 179. [`ca6b7f48e`](https://github.com/wakamex/revng/commit/ca6b7f48e99038b2ab9a839b3186fa6c0f00b95f): `-dla-this-classes` takes a list of classes and gives the first argument of each of their functions one named type, for C++ programs whose classes are known
 
 ## Patches to rev.ng's dependencies
