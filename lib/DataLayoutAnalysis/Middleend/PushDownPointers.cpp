@@ -11,6 +11,7 @@
 #include "llvm/ADT/GraphTraits.h"
 #include "llvm/ADT/PostOrderIterator.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/Support/Progress.h"
 
 #include "revng/ADT/FilteredGraphTraits.h"
 
@@ -194,7 +195,13 @@ bool PushDownPointers::runOnTypeSystem(LayoutTypeSystem &TS) {
 
   Components SCCs(TS);
 
+  // A step per batch of parents, so a long run shows how far it has come
+  constexpr size_t Batch = 1024;
+  llvm::Task Progress(TS.getNumLayouts() / Batch + 1, "PushDownPointers parents");
+  size_t Seen = 0;
   for (LayoutTypeSystemNode *Parent : llvm::nodes(&TS)) {
+    if (Seen++ % Batch == 0)
+      Progress.advance("");
 
     if (isInstanceLeaf(Parent))
       continue;
