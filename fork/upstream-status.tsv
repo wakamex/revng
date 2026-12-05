@@ -179,3 +179,4 @@ item	change	part	interest	proof	commits	tests	code_lines	test_lines	develop	deve
 178	MLIR pipes name the pass after which a function's IR fails verification, and log each function after every pass	MLIR pipes	40	90	8ceb3bc4e 10214736c		64	0	2635af999	no test			
 179	`-dla-this-classes` gives the first arguments of a named class's functions one type	data layout analysis	35	60	ca6b7f48e	data-layout/this-classes.S	175	59	2635af999	new pass			
 180	A constant offset from a pointer to a generic integer prints as a byte offset	Clift (field access emission)	60	90	0f423efcf	clift/emit-field-accesses/pointer-generic-constant-offset.mlir	12	57	2635af999	fails			
+181	PushDownPointers reports progress over the parents it visits	data layout analysis	30	95	78acfcde6		7	0					
