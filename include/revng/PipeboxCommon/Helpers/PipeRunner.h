@@ -7,6 +7,8 @@
 #include <tuple>
 #include <utility>
 
+#include "llvm/Support/Progress.h"
+
 #include "revng/PipeboxCommon/Common.h"
 #include "revng/PipeboxCommon/Concepts.h"
 #include "revng/PipeboxCommon/Helpers/Helpers.h"
@@ -32,8 +34,11 @@ inline PipeOutput runPipe(T &Pipe,
   // it from this run's model before anything reads them
   std::apply([&](auto &...Container) {
     ([&](auto &C) {
-      if constexpr (requires { C.prepareFor(TheModel); })
+      if constexpr (requires { C.prepareFor(TheModel); }) {
+        llvm::Task Prepare(1, "Prepare a container for the model");
+        Prepare.advance("", true);
         C.prepareFor(TheModel);
+      }
     }(Container), ...);
   }, Containers);
 
