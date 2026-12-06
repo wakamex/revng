@@ -31,11 +31,14 @@ static Logger LimitLog("best-traversal-limit");
 /// chose among overlapping ones, in a chain such as
 /// `offset_208.member_1.member_0`, and finding it is most of the search's time.
 /// With this option, an access lands on a union but does not go into it, and
-/// one inside a union keeps its pointer arithmetic.
+/// an access no field starts at keeps its byte offset from the base, which
+/// maps directly to the machine code's address, rather than being anchored
+/// on an enclosing field with a scaled remainder.
 static llvm::cl::opt<bool> StopAtUnions("efa-stop-at-unions",
                                         llvm::cl::desc("Do not emit field "
                                                        "accesses into union "
-                                                       "members"),
+                                                       "members or with a "
+                                                       "leftover offset"),
                                         llvm::cl::init(false));
 
 /// Helper function which converts a generic `ArrayPath` to a compatible form
@@ -1122,6 +1125,9 @@ BestTraversalChooser::getBestTraversal(mlir::Type BaseType,
                                  ExplicitAccess.AccessArrays);
 
       if (!CurrentScore.Valid)
+        continue;
+
+      if (StopAtUnions and ExplicitTraversal.LeftoverOffset != 0)
         continue;
 
       // A traversal whose array strides cannot represent the arithmetic's
