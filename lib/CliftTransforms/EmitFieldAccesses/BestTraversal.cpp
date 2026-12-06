@@ -11,6 +11,7 @@
 #include <unordered_map>
 
 #include "llvm/ADT/Hashing.h"
+#include "llvm/Support/CommandLine.h"
 
 #include "revng/ADT/RecursiveCoroutine.h"
 #include "revng/Clift/Clift.h"
@@ -23,6 +24,19 @@ using namespace clift;
 
 static Logger Log("best-traversal");
 static Logger LimitLog("best-traversal-limit");
+
+/// Data layout analysis gives large programs union types whose members nest
+/// further unions, so that one struct of Warcraft III 3.0.1 reaches 174,674
+/// types by value. A field access through them names a member the search
+/// chose among overlapping ones, in a chain such as
+/// `offset_208.member_1.member_0`, and finding it is most of the search's time.
+/// With this option, an access lands on a union but does not go into it, and
+/// one inside a union keeps its pointer arithmetic.
+static llvm::cl::opt<bool> StopAtUnions("efa-stop-at-unions",
+                                        llvm::cl::desc("Do not emit field "
+                                                       "accesses into union "
+                                                       "members"),
+                                        llvm::cl::init(false));
 
 /// Helper function which converts a generic `ArrayPath` to a compatible form
 /// used to store the `array` traversal into the `Traversal` class. The
@@ -646,7 +660,8 @@ TypeTraversalAnalyzer::collectArrayPaths(mlir::Type Type,
                                CurrentOffset,
                                NewArrayPath,
                                ArrayPaths);
-  } else if (auto Class = mlir::dyn_cast<clift::ClassType>(Type)) {
+  } else if (auto Class = mlir::dyn_cast<clift::ClassType>(Type);
+             Class and not(StopAtUnions and mlir::isa<clift::UnionType>(Type))) {
     for (clift::FieldAttr Field : Class.getFields()) {
       int64_t FieldOffset = CurrentOffset + Field.getOffset();
       uint64_t FieldSize = getObjectSize(Field.getType());
@@ -724,6 +739,8 @@ TypeTraversalAnalyzer::collectTraversals(mlir::Type Type,
                                  Traversals);
   } else if (auto Class = mlir::dyn_cast<clift::ClassType>(Type)) {
     Traversals.emplace_back(Type, CurrentOffset, 0, FieldPath, CurrentArrayPath);
+    if (StopAtUnions and mlir::isa<clift::UnionType>(Type))
+      rc_return;
 
     // For `union`s, `Field.getOffset()` always returns 0 by verification
     llvm::ArrayRef<clift::FieldAttr> Fields = Class.getFields();
