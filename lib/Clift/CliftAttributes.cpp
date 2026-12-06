@@ -123,6 +123,10 @@ llvm::StringRef MutableStringAttr::getValue() const {
 }
 
 void MutableStringAttr::setValue(llvm::StringRef Value) {
+  // Every pipe that loads a Clift container names its types again, mostly to
+  // the names they already have; mutate takes the context's lock each time
+  if (getValue() == Value)
+    return;
   (void) Base::mutate(Value);
 }
 
