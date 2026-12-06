@@ -118,47 +118,31 @@ public:
   /// it reaches was verified with it
   bool visitSubElementsOf(mlir::Type Type) { return not verifiedBefore(Type); }
 
-  // Visit a field type of a class type attribute.
-  // RootType is the root class type attribute and is used to detect recursion.
-  // Visited holds the class types the visit from RootType has reached: one that
-  // several fields contain is visited once, not once for each path to it,
-  // whose number grows exponentially with the depth of the nesting.
-  mlir::LogicalResult visitFieldType(mlir::Type FieldType,
-                                     ClassType RootType,
-                                     llvm::DenseSet<mlir::Type> &Visited) {
-    FieldType = unwrapTypedefs(FieldType);
-
-    if (auto T = mlir::dyn_cast<ClassType>(FieldType)) {
-      if (equivalent(T, RootType))
-        return getCurrentOp()->emitError() << "Clift ModuleOp contains a "
-                                              "recursive class type.";
-
-      return visitClassType(T, RootType, Visited);
-    }
-
-    return mlir::success();
-  }
-
-  mlir::LogicalResult visitClassType(ClassType Type,
-                                     ClassType RootType,
-                                     llvm::DenseSet<mlir::Type> &Visited,
-                                     bool CheckRecursion = true) {
-    if (CheckRecursion and equivalent(Type, RootType))
+  /// Check that no class type reachable from \p Type by value contains
+  /// itself, with one depth-first search over the types held by value: a
+  /// class type whose search finished is never searched again, whichever class
+  /// type reaches it next, so the check is linear in the types and fields.
+  /// Checking each root on its own walked the nested types again for every
+  /// class type containing them, which on a large program's deeply nested
+  /// data layout types took minutes for the first module of each context.
+  mlir::LogicalResult checkRecursion(ClassType Type) {
+    mlir::Type Key = removeConst(Type);
+    if (Checked.contains(Key) or verifiedBefore(Type))
       return mlir::success();
 
-    if (not Visited.insert(removeConst(Type)).second)
-      return mlir::success();
-
-    // A class type that passed its own check holds no class type by value
-    // that leads back to it, so no recursion of the root type passes through
-    // it either: had one, its own check would have found it
-    if (Checked.contains(removeConst(Type)))
-      return mlir::success();
+    if (not OnPath.insert(Key).second)
+      return getCurrentOp()->emitError() << "Clift ModuleOp contains a "
+                                            "recursive class type.";
 
     for (FieldAttr Field : Type.getFields()) {
-      if (visitFieldType(Field.getType(), RootType, Visited).failed())
-        return mlir::failure();
+      mlir::Type FieldType = unwrapTypedefs(Field.getType());
+      if (auto T = mlir::dyn_cast<ClassType>(FieldType))
+        if (checkRecursion(T).failed())
+          return mlir::failure();
     }
+
+    OnPath.erase(Key);
+    Checked.insert(Key);
     return mlir::success();
   }
 
@@ -176,16 +160,9 @@ public:
 
     // Each class type is checked once, however many times the module refers
     // to it, and not at all when an earlier module verified it
-    if (auto Class = mlir::dyn_cast<ClassType>(Type);
-        Class and not Checked.contains(removeConst(Class))
-        and not verifiedBefore(Class)) {
-      llvm::DenseSet<mlir::Type> Visited;
-      if (visitClassType(Class, Class, Visited, /*CheckRecursion=*/false)
-            .failed())
+    if (auto Class = mlir::dyn_cast<ClassType>(Type))
+      if (checkRecursion(Class).failed())
         return mlir::failure();
-
-      Checked.insert(removeConst(Class));
-    }
 
     if (auto Class = mlir::dyn_cast<ClassType>(Type))
       ClassTypes.insert(Class);
@@ -271,8 +248,10 @@ private:
   CliftDialectImpl *Dialect = nullptr;
   llvm::DenseMap<llvm::StringRef, DefinedType> Definitions;
   llvm::DenseSet<ClassType> ClassTypes;
-  // The unqualified class types whose check for recursion passed
+  // The unqualified class types whose check for recursion finished, and those
+  // on the path of the search in progress
   llvm::DenseSet<mlir::Type> Checked;
+  llvm::DenseSet<mlir::Type> OnPath;
 };
 
 static mlir::LogicalResult verifyModuleAttr(mlir::Operation *Op,
