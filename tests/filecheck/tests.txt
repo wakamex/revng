@@ -161,6 +161,7 @@ clift/expression-rewrites/direct-access.mlir
 clift/expression-rewrites/enum-immediate.mlir
 clift/expression-rewrites/indirect-access.mlir
 clift/expression-rewrites/indirection.mlir
+clift/expression-rewrites/negative-immediate-operands.mlir
 clift/expression-rewrites/not-cmpeq.mlir
 clift/expression-rewrites/not-cmpge.mlir
 clift/expression-rewrites/not-cmpgt.mlir

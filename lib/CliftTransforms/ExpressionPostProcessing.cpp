@@ -32,6 +32,75 @@ static llvm::APInt negateIntegerValue(llvm::APInt Value) {
 
 #include "revng/CliftTransforms/ExpressionPostProcessing.h.inc"
 
+/// The immediate \p V negates, as in `-N`, if it is one
+static ImmediateOp negatedImmediate(mlir::Value V) {
+  if (auto Neg = V.getDefiningOp<NegOp>())
+    return Neg.getValue().getDefiningOp<ImmediateOp>();
+  return nullptr;
+}
+
+/// `x + -N` becomes `x - N`, with N in hexadecimal from 0x100 on: an addend
+/// with the sign bit set printed as `x + -852643U` where the program checks an
+/// event ID, 0xD02A3. A large constant taken from a value is usually an
+/// identifier, a bias or an offset, which the reader matches against the
+/// machine code in hexadecimal.
+struct AddNegatedImmediatePattern : mlir::OpRewritePattern<AddOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  mlir::LogicalResult matchAndRewrite(AddOp Op,
+                                      mlir::PatternRewriter &Rewriter) const
+    override {
+    mlir::Value Lhs = Op.getLhs();
+    ImmediateOp N = negatedImmediate(Op.getRhs());
+    if (not N) {
+      Lhs = Op.getRhs();
+      N = negatedImmediate(Op.getLhs());
+    }
+    if (not N)
+      return mlir::failure();
+
+    if (N.getValue().uge(0x100) and not N->hasAttr("clift.radix")) {
+      auto Radix = llvm::APSInt(llvm::APInt(32, 0x10));
+      Rewriter.updateRootInPlace(N, [&] {
+        N->setAttr("clift.radix",
+                   mlir::IntegerAttr::get(Rewriter.getContext(), Radix));
+      });
+    }
+    Rewriter.replaceOpWithNewOp<SubOp>(Op, Lhs, N.getResult());
+    return mlir::success();
+  }
+};
+
+/// `x & -N` becomes `x & ~(N - 1)`, the same bits: a mask clearing bits
+/// printed as `& -33555457U` beside the hexadecimal masks that set them, where
+/// `& ~0x2000400U` names the bits it clears
+struct AndNegatedImmediatePattern : mlir::OpRewritePattern<BitwiseAndOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  mlir::LogicalResult matchAndRewrite(BitwiseAndOp Op,
+                                      mlir::PatternRewriter &Rewriter) const
+    override {
+    bool OnRight = true;
+    ImmediateOp N = negatedImmediate(Op.getRhs());
+    if (not N) {
+      OnRight = false;
+      N = negatedImmediate(Op.getLhs());
+    }
+    if (not N)
+      return mlir::failure();
+
+    llvm::APInt Bits = N.getValue() - 1;
+    auto Kept = Rewriter.create<ImmediateOp>(N.getLoc(), N.getType(), Bits);
+    auto Not = Rewriter.create<BitwiseNotOp>(N.getLoc(), Kept);
+    mlir::Value Other = OnRight ? Op.getLhs() : Op.getRhs();
+    if (OnRight)
+      Rewriter.replaceOpWithNewOp<BitwiseAndOp>(Op, Other, Not);
+    else
+      Rewriter.replaceOpWithNewOp<BitwiseAndOp>(Op, Not, Other);
+    return mlir::success();
+  }
+};
+
 } // namespace expression_post_processing
 
 struct ExpressionPostProcessingPass
@@ -43,6 +112,8 @@ struct ExpressionPostProcessingPass
     mlir::RewritePatternSet Set(Context);
 
     expression_post_processing::populateWithGenerated(Set);
+    Set.add<expression_post_processing::AddNegatedImmediatePattern,
+            expression_post_processing::AndNegatedImmediatePattern>(Context);
     populateWithCastCanonicalizations(Set);
 
     Patterns = mlir::FrozenRewritePatternSet(std::move(Set),
