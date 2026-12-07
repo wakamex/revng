@@ -1025,6 +1025,24 @@ private:
 
   // Populated by segregate()
   llvm::CallInst *InitLocalSPCall = nullptr;
+
+  /// The stack pointer at the call \p SSACSCall marks, when its distance from
+  /// the function's entry is not a constant, such as after a stack allocation
+  /// sized at run time: the entry stack pointer minus the distance the marker
+  /// carries. Null when the function has no entry stack pointer.
+  llvm::Value *stackPointerAtCall(revng::IRBuilder &B,
+                                  llvm::CallInst *SSACSCall) const {
+    if (InitLocalSPCall == nullptr)
+      return nullptr;
+    return B.CreateSub(InitLocalSPCall, SSACSCall->getArgOperand(0));
+  }
+
+  /// The address of the stack span \p Span of an argument of the call
+  /// \p SSACSCall marks, from the stack pointer at the call, for when its
+  /// distance from the entry is not a constant; null as stackPointerAtCall
+  llvm::Value *stackArgumentAddress(revng::IRBuilder &B,
+                                    llvm::CallInst *SSACSCall,
+                                    const StackSpan &Span) const;
   uint64_t StackFrameSize = 0;
   CallSiteMap CallSites;
   SegregateStackAccessesMFI::ExtraStateType MFPExtraState;
@@ -1663,6 +1681,18 @@ void SegregateFunctionStack::adjustStackFrame() {
   eraseFromParent(InitLocalSPCall);
 }
 
+llvm::Value *
+SegregateFunctionStack::stackArgumentAddress(revng::IRBuilder &B,
+                                             llvm::CallInst *SSACSCall,
+                                             const StackSpan &Span) const {
+  // As RecordStackArgument places a span from a known distance: past what
+  // the call instruction pushes, at the span's offset
+  Value *SP = stackPointerAtCall(B, SSACSCall);
+  if (SP == nullptr)
+    return nullptr;
+  return createAdd(B, SP, SSA.CallInstructionPushSize + Span.Offset);
+}
+
 StackAccessRedirector
 SegregateFunctionStack::handleCallSite(llvm::CallInst *SSACSCall,
                                        const CallSite &CallSite) {
@@ -1768,18 +1798,34 @@ SegregateFunctionStack::handleCallSite(llvm::CallInst *SSACSCall,
         auto PointerSize = model::Architecture::getPointerSize(Architecture);
         revng_assert(ModelArgument.Type->size() > PointerSize);
         revng_assert(ModelArgument.Stack->Size == PointerSize);
-        revng_assert(MaybeStackOffsetAtCallSite);
-
-        // Create an alloca
         auto *StackSpanType = B.getIntNTy(ModelArgument.Stack->Size * 8);
-        auto Pair = SSA.VariableBuilder.createAllocaWithPtrToInt(Caller,
-                                                                 StackSpanType);
-        auto [Alloca, PtrToInt] = Pair;
 
-        RecordStackArgument(*ModelArgument.Stack, PtrToInt);
+        if (MaybeStackOffsetAtCallSite) {
+          // Create an alloca
+          auto Pair = SSA.VariableBuilder
+                        .createAllocaWithPtrToInt(Caller, StackSpanType);
+          auto [Alloca, PtrToInt] = Pair;
 
-        // Load the alloca and record it as a pointer
-        Pointer = B.CreateLoad(Alloca->getAllocatedType(), Alloca);
+          RecordStackArgument(*ModelArgument.Stack, PtrToInt);
+
+          // Load the alloca and record it as a pointer
+          Pointer = B.CreateLoad(Alloca->getAllocatedType(), Alloca);
+        } else if (Value *Address = stackArgumentAddress(B,
+                                                         SSACSCall,
+                                                         *ModelArgument
+                                                            .Stack)) {
+          // Read the pointer where the caller left it
+          Pointer = B.CreateLoad(StackSpanType, pointer(B, Address));
+        } else {
+          Pointer = UndefValue::get(StackSpanType);
+          if (not MessageEmitted) {
+            MessageEmitted = true;
+            emitMessage(OldCall,
+                        "Ignoring stack arguments for this call site: "
+                        "stack size at call site unknown",
+                        OldCall->getDebugLoc());
+          }
+        }
       } else {
         auto Register = ModelArgument.Registers[0].Register;
         Pointer = ArgumentToRegister.at(Register);
@@ -1815,29 +1861,42 @@ SegregateFunctionStack::handleCallSite(llvm::CallInst *SSACSCall,
         OffsetInNewArgument += OldSize;
       }
 
+      Value *UnknownSPAddress = nullptr;
       if (ModelArgument.Stack and not MaybeStackOffsetAtCallSite) {
-        if (not MessageEmitted) {
+        UnknownSPAddress = stackArgumentAddress(B,
+                                                SSACSCall,
+                                                *ModelArgument.Stack);
+        if (UnknownSPAddress == nullptr and not MessageEmitted) {
           MessageEmitted = true;
           emitMessage(OldCall,
                       "Ignoring stack arguments for this call site: "
                       "stack size at call site unknown",
                       OldCall->getDebugLoc());
         }
-      } else if (ModelArgument.Stack) {
+      }
+
+      if (ModelArgument.Stack
+          and (MaybeStackOffsetAtCallSite or UnknownSPAddress != nullptr)) {
         unsigned OldSize = ModelArgument.Stack->Size;
         revng_assert(OldSize != 0);
-        revng_assert(MaybeStackOffsetAtCallSite);
-
-        // Create an alloca
         IntegerType *StackSpanType = B.getIntNTy(OldSize * 8);
-        auto Pair = SSA.VariableBuilder.createAllocaWithPtrToInt(Caller,
-                                                                 StackSpanType);
-        auto [Alloca, PtrToInt] = Pair;
 
-        // Record its portion of the stack for redirection
-        RecordStackArgument(*ModelArgument.Stack, PtrToInt);
+        Value *Loaded = nullptr;
+        if (MaybeStackOffsetAtCallSite) {
+          // Create an alloca
+          auto Pair = SSA.VariableBuilder.createAllocaWithPtrToInt(Caller,
+                                                                   StackSpanType);
+          auto [Alloca, PtrToInt] = Pair;
 
-        Value *Loaded = B.CreateLoad(Alloca->getAllocatedType(), Alloca);
+          // Record its portion of the stack for redirection
+          RecordStackArgument(*ModelArgument.Stack, PtrToInt);
+
+          Loaded = B.CreateLoad(Alloca->getAllocatedType(), Alloca);
+        } else {
+          // Read the argument where the caller left it, above the stack
+          // pointer at the call
+          Loaded = B.CreateLoad(StackSpanType, pointer(B, UnknownSPAddress));
+        }
 
         // Extend, shift and or in Accumulator
         // Note: here we might truncate too, since certain architectures
@@ -1899,8 +1958,21 @@ SegregateFunctionStack::handleCallSite(llvm::CallInst *SSACSCall,
       }
 
       if (ModelArgument.Stack) {
+        Value *Source = MaybeStackOffsetAtCallSite ?
+                          nullptr :
+                          stackArgumentAddress(B,
+                                               SSACSCall,
+                                               *ModelArgument.Stack);
         if (MaybeStackOffsetAtCallSite) {
           RecordStackArgument(*ModelArgument.Stack, StackArgsAddress);
+        } else if (Source != nullptr) {
+          // Copy the aggregate from where the caller left it, above the
+          // stack pointer at the call
+          B.CreateMemCpy(pointer(B, StackArgsAddress),
+                         MaybeAlign(1),
+                         pointer(B, Source),
+                         MaybeAlign(1),
+                         ModelArgument.Stack->Size);
         } else {
           if (not MessageEmitted) {
             MessageEmitted = true;
