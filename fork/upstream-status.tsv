@@ -186,3 +186,4 @@ item	change	part	interest	proof	commits	tests	code_lines	test_lines	develop	deve
 185	Option `-efa-stop-at-unions`: field accesses stop at unions and keep byte offsets from the base	Clift field access emission	50	80	71f30b7ea 8367a6d67		29	0					
 186	`x + -N` prints as `x - N` (hexadecimal from 0x100) and `x & -N` as `x & ~(N - 1)`	Clift expression post-processing	70	90	8d9c33812	clift/expression-rewrites/negative-immediate-operands.mlir	71	61					
 187	A round hexadecimal base plus a small part, such as 0xD0144, prints in hexadecimal	Clift immediate radix deduction	55	85	54171ab57	clift/backend-transforms/immediate-radix.mlir	8	33					
+188	A comparison, switch or subtraction test on an enum value read as an integer names its enumerators	Clift expression post-processing	65	85	df00df224 071f16746	clift/expression-rewrites/enum-comparison.mlir	127	75					
