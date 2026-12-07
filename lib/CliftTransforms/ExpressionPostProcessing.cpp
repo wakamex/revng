@@ -141,6 +141,77 @@ struct EnumComparisonPattern : mlir::OpRewritePattern<CmpT> {
   }
 };
 
+/// `test(x - N)` becomes `x != N`, and `!test(x - N)` becomes `x == N`: a
+/// compiler tests an equality by subtracting and testing for zero, which
+/// printed as `if (!(x - 0xD02A1U))`, and hid the comparison from the rules
+/// that name its constant
+static mlir::Value subtractedComparison(mlir::PatternRewriter &Rewriter,
+                                        TestOp Test,
+                                        bool Equal) {
+  auto Sub = Test.getValue().getDefiningOp<SubOp>();
+  if (not Sub or not Sub.getRhs().getDefiningOp<ImmediateOp>())
+    return nullptr;
+  if (Equal)
+    return Rewriter.create<CmpEqOp>(Test.getLoc(), Sub.getLhs(), Sub.getRhs());
+  return Rewriter.create<CmpNeOp>(Test.getLoc(), Sub.getLhs(), Sub.getRhs());
+}
+
+struct TestSubtractionPattern : mlir::OpRewritePattern<TestOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  mlir::LogicalResult matchAndRewrite(TestOp Op,
+                                      mlir::PatternRewriter &Rewriter) const
+    override {
+    mlir::Value Compare = subtractedComparison(Rewriter, Op, false);
+    if (not Compare)
+      return mlir::failure();
+    Rewriter.replaceOp(Op, Compare);
+    return mlir::success();
+  }
+};
+
+struct NotTestSubtractionPattern : mlir::OpRewritePattern<LogicalNotOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  mlir::LogicalResult matchAndRewrite(LogicalNotOp Op,
+                                      mlir::PatternRewriter &Rewriter) const
+    override {
+    auto Test = Op.getValue().getDefiningOp<TestOp>();
+    mlir::Value Compare = Test ? subtractedComparison(Rewriter, Test, true)
+                               : nullptr;
+    if (not Compare)
+      return mlir::failure();
+    Rewriter.replaceOp(Op, Compare);
+    return mlir::success();
+  }
+};
+
+/// A switch on an enum value read as an integer switches on the enum value
+/// when one of its cases is an enumerator, so the cases print as names
+struct EnumSwitchPattern : mlir::OpRewritePattern<SwitchOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  mlir::LogicalResult matchAndRewrite(SwitchOp Op,
+                                      mlir::PatternRewriter &Rewriter) const
+    override {
+    YieldOp Yield = getYieldOp(Op.getCondition());
+    auto Cast = Yield ? Yield.getValue().getDefiningOp<BitCastOp>() : nullptr;
+    if (not Cast)
+      return mlir::failure();
+
+    mlir::Value Value = Cast.getValue();
+    auto Enum = clift::unwrapped_dyn_cast<EnumType>(Value.getType());
+    if (not Enum or getObjectSize(Value) != getObjectSize(Cast.getResult()))
+      return mlir::failure();
+    if (llvm::none_of(Op.getCaseValues(),
+                      [&](uint64_t V) { return bool(Enum.getFieldByValue(V)); }))
+      return mlir::failure();
+
+    Rewriter.updateRootInPlace(Yield, [&] { Yield->setOperand(0, Value); });
+    return mlir::success();
+  }
+};
+
 } // namespace expression_post_processing
 
 struct ExpressionPostProcessingPass
@@ -156,6 +227,9 @@ struct ExpressionPostProcessingPass
             expression_post_processing::AndNegatedImmediatePattern>(Context);
     {
       using namespace expression_post_processing;
+      Set.add<TestSubtractionPattern,
+              NotTestSubtractionPattern,
+              EnumSwitchPattern>(Context);
       Set.add<EnumComparisonPattern<CmpEqOp>,
               EnumComparisonPattern<CmpNeOp>,
               EnumComparisonPattern<SCmpLtOp>,
