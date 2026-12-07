@@ -187,3 +187,4 @@ item	change	part	interest	proof	commits	tests	code_lines	test_lines	develop	deve
 186	`x + -N` prints as `x - N` (hexadecimal from 0x100) and `x & -N` as `x & ~(N - 1)`	Clift expression post-processing	70	90	8d9c33812	clift/expression-rewrites/negative-immediate-operands.mlir	71	61					
 187	A round hexadecimal base plus a small part, such as 0xD0144, prints in hexadecimal	Clift immediate radix deduction	55	85	54171ab57	clift/backend-transforms/immediate-radix.mlir	8	33					
 188	A comparison, switch or subtraction test on an enum value read as an integer names its enumerators	Clift expression post-processing	65	85	df00df224 071f16746	clift/expression-rewrites/enum-comparison.mlir	127	75					
+189	After a stack allocation sized at run time, a call's stack arguments are read from the stack pointer at the call	SegregateStackAccesses	70	90	7ff6fd611	model/microsoft-stack-arguments-after-dynamic-allocation.S	114	49					
