@@ -101,6 +101,46 @@ struct AndNegatedImmediatePattern : mlir::OpRewritePattern<BitwiseAndOp> {
   }
 };
 
+/// `(int) x == N`, with x of an enum type that has an enumerator of value N,
+/// becomes `x == NAME`: a value typed as an enum, such as a message's ID,
+/// was read as an integer to compare it with constants, which printed as
+/// numbers beside calls passing the same IDs by name
+template<typename CmpT>
+struct EnumComparisonPattern : mlir::OpRewritePattern<CmpT> {
+  using mlir::OpRewritePattern<CmpT>::OpRewritePattern;
+
+  mlir::LogicalResult matchAndRewrite(CmpT Op,
+                                      mlir::PatternRewriter &Rewriter) const
+    override {
+    for (bool CastOnLeft : { true, false }) {
+      mlir::Value CastSide = CastOnLeft ? Op.getLhs() : Op.getRhs();
+      mlir::Value ImmediateSide = CastOnLeft ? Op.getRhs() : Op.getLhs();
+      auto Cast = CastSide.template getDefiningOp<BitCastOp>();
+      auto N = ImmediateSide.template getDefiningOp<ImmediateOp>();
+      if (not Cast or not N)
+        continue;
+
+      mlir::Value Value = Cast.getValue();
+      auto Enum = clift::unwrapped_dyn_cast<EnumType>(Value.getType());
+      if (not Enum or getObjectSize(Value) != getObjectSize(N.getResult()))
+        continue;
+      if (N.getValue().getActiveBits() > 64
+          or not Enum.getFieldByValue(N.getValue().getZExtValue()))
+        continue;
+
+      auto Name = Rewriter.create<ImmediateOp>(N.getLoc(),
+                                               Value.getType(),
+                                               N.getValue());
+      if (CastOnLeft)
+        Rewriter.replaceOpWithNewOp<CmpT>(Op, Value, Name);
+      else
+        Rewriter.replaceOpWithNewOp<CmpT>(Op, Name, Value);
+      return mlir::success();
+    }
+    return mlir::failure();
+  }
+};
+
 } // namespace expression_post_processing
 
 struct ExpressionPostProcessingPass
@@ -114,6 +154,19 @@ struct ExpressionPostProcessingPass
     expression_post_processing::populateWithGenerated(Set);
     Set.add<expression_post_processing::AddNegatedImmediatePattern,
             expression_post_processing::AndNegatedImmediatePattern>(Context);
+    {
+      using namespace expression_post_processing;
+      Set.add<EnumComparisonPattern<CmpEqOp>,
+              EnumComparisonPattern<CmpNeOp>,
+              EnumComparisonPattern<SCmpLtOp>,
+              EnumComparisonPattern<UCmpLtOp>,
+              EnumComparisonPattern<SCmpGtOp>,
+              EnumComparisonPattern<UCmpGtOp>,
+              EnumComparisonPattern<SCmpLeOp>,
+              EnumComparisonPattern<UCmpLeOp>,
+              EnumComparisonPattern<SCmpGeOp>,
+              EnumComparisonPattern<UCmpGeOp>>(Context);
+    }
     populateWithCastCanonicalizations(Set);
 
     Patterns = mlir::FrozenRewritePatternSet(std::move(Set),

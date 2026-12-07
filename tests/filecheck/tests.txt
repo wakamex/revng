@@ -157,6 +157,7 @@ clift/expression-rewrites/cast-immediate.mlir
 clift/expression-rewrites/cast-redundant.mlir
 clift/expression-rewrites/de-morgan-conjunction.mlir
 clift/expression-rewrites/de-morgan-disjunction.mlir
+clift/expression-rewrites/enum-comparison.mlir
 clift/expression-rewrites/direct-access.mlir
 clift/expression-rewrites/enum-immediate.mlir
 clift/expression-rewrites/indirect-access.mlir
