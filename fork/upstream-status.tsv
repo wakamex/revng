@@ -184,3 +184,4 @@ item	change	part	interest	proof	commits	tests	code_lines	test_lines	develop	deve
 183	Naming a Clift type to the name it already has takes no lock	Clift attributes	40	70	f1f20ba90		4	0					
 184	Preparing a container for the model is a progress task	pypeline	30	95	e1a846ed1		7	0					
 185	Option `-efa-stop-at-unions`: field accesses stop at unions and keep byte offsets from the base	Clift field access emission	50	80	71f30b7ea 8367a6d67		29	0					
+186	`x + -N` prints as `x - N` (hexadecimal from 0x100) and `x & -N` as `x & ~(N - 1)`	Clift expression post-processing	70	90	8d9c33812	clift/expression-rewrites/negative-immediate-operands.mlir	71	61					
