@@ -51,6 +51,14 @@ static unsigned deduceBestIntegerRadix(llvm::APInt Value) {
   if (Value.ugt(64) and Value.isPowerOf2())
     return 0x10;
 
+  // A round hexadecimal base plus a small part, such as 0xD0144, an index 0x144
+  // into identifiers numbered from 0xD0000, reads in hexadecimal unless its
+  // decimal form is round too: the digit count alone chooses 852292, whose
+  // hexadecimal digits repeat no more than its decimal ones
+  if (Value.uge(0x10000) and Value.getLoBits(16).ult(0x1000)
+      and Value.urem(100) != 0)
+    return 0x10;
+
   double DecEntropy = computeRepresentationEntropy<10>(Value);
   double HexEntropy = computeRepresentationEntropy<16>(Value);
 

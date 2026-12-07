@@ -50,6 +50,39 @@ module attributes {clift.module} {
     }
   }
 
+  // A round hexadecimal base plus a small part is in hexadecimal, unless its
+  // decimal form is round too
+  clift.func @h<!f>() {
+    // CHECK: clift.expr {
+    clift.expr {
+      // COM: 852292 = 0xD0144
+      // CHECK: %0 = clift.imm 852292 {clift.radix = 16 : ui32} : !int32_t
+      %0 = clift.imm 852292 : !int32_t
+      clift.yield %0 : !int32_t
+    }
+    // CHECK: clift.expr {
+    clift.expr {
+      // COM: 86400 = 0x15180
+      // CHECK: %0 = clift.imm 86400 : !int32_t
+      %0 = clift.imm 86400 : !int32_t
+      clift.yield %0 : !int32_t
+    }
+    // CHECK: clift.expr {
+    clift.expr {
+      // COM: 196700 = 0x3005C
+      // CHECK: %0 = clift.imm 196700 : !int32_t
+      %0 = clift.imm 196700 : !int32_t
+      clift.yield %0 : !int32_t
+    }
+    // CHECK: clift.expr {
+    clift.expr {
+      // COM: 1000000007 = 0x3B9ACA07
+      // CHECK: %0 = clift.imm 1000000007 : !int32_t
+      %0 = clift.imm 1000000007 : !int32_t
+      clift.yield %0 : !int32_t
+    }
+  }
+
   clift.func @g<!f>() {
     %p = clift.local : !uint8_t$ptr
 
