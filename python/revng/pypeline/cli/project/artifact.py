@@ -2,6 +2,7 @@
 # This file is distributed under the MIT License. See LICENSE.md for details.
 #
 import asyncio
+import gc
 import json
 import sys
 import time
@@ -195,6 +196,10 @@ def build_artifact_command(
         to its own file in `batches_dir`. A batch whose file exists is skipped, so an interrupted run resumes; each
         file is written under a temporary name and renamed when complete. Every batch prints one JSON line to stderr.
         """
+        # The model and everything loaded with it live for the whole process: moving them out of the collector's
+        # generations stops it rescanning them, 4% of a whole-image emission's samples
+        gc.collect()
+        gc.freeze()
         ordered = sorted(incoming.objects, key=lambda object_id: object_id.serialize())
         batches = [ordered[i : i + batch_size] for i in range(0, len(ordered), batch_size)]
         suffix = ".tar" if container_format == ContainerFormat.TAR else ""

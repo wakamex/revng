@@ -4,6 +4,7 @@
 // This file is distributed under the MIT License. See LICENSE.md for details.
 //
 
+#include <cstdlib>
 #include <map>
 #include <optional>
 #include <ranges>
@@ -18,6 +19,21 @@
 #include "llvm/IR/Module.h"
 
 #include "revng/PipeboxCommon/Common.h"
+
+namespace revng::pypeline {
+
+/// Whether the containers' contexts discard the names of local values, which
+/// C emission does not use: naming them was 8% of a whole-image emission's
+/// samples, parsing and cloning bitcode. Set by REVNG_DISCARD_VALUE_NAMES=1.
+inline void configureContext(llvm::LLVMContext &Context) {
+  static const bool Discard = [] {
+    const char *Value = std::getenv("REVNG_DISCARD_VALUE_NAMES");
+    return Value != nullptr and Value[0] == '1';
+  }();
+  Context.setDiscardValueNames(Discard);
+}
+
+} // namespace revng::pypeline
 #include "revng/PipeboxCommon/ObjectID.h"
 #include "revng/Support/IRHelpers.h"
 
@@ -39,6 +55,7 @@ private:
 
 public:
   LLVMRootContainer() : Context(std::in_place_t{}) {
+    configureContext(*Context);
     Module = std::make_unique<llvm::Module>("revng.module", *Context);
   }
 
@@ -87,6 +104,7 @@ public:
 
     Module.reset();
     Context.emplace();
+    configureContext(*Context);
     Module = std::make_unique<llvm::Module>("revng.module", *Context);
     Disposable = false;
   }
@@ -124,7 +142,9 @@ private:
   mutable std::map<ObjectID, Bitcode> Unparsed;
 
 public:
-  LLVMFunctionContainer() : Context(std::in_place_t{}) {}
+  LLVMFunctionContainer() : Context(std::in_place_t{}) {
+    configureContext(*Context);
+  }
 
 public:
   std::set<ObjectID> objects() const {
@@ -169,6 +189,7 @@ public:
     Modules.clear();
     Unparsed.clear();
     Context.emplace();
+    configureContext(*Context);
     Disposable = false;
   }
 
