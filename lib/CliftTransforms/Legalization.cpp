@@ -273,6 +273,18 @@ struct PointerComparisonPattern : mlir::OpRewritePattern<OpT> {
   }
 };
 
+/// The extension that preserves what \p OpT computes on a promoted operand:
+/// signed operations read their operands sign-extended and unsigned ones
+/// zero-extended, whatever the operand's own signedness. The others only use
+/// the operand's low bits, which either extension keeps.
+template<typename OpT>
+using PromotionExtension = std::conditional_t<
+  llvm::is_one_of<OpT, SDivOp, SRemOp, SarOp>::value,
+  SignExtendOp,
+  std::conditional_t<llvm::is_one_of<OpT, UDivOp, URemOp, ShrOp>::value,
+                     ZeroExtendOp,
+                     void>>;
+
 template<typename OpT>
 struct ArithmeticPromotionPattern : mlir::OpRewritePattern<OpT> {
   IntegerType IntType;
@@ -297,7 +309,7 @@ struct ArithmeticPromotionPattern : mlir::OpRewritePattern<OpT> {
     for (unsigned Index : Indices) {
       mlir::OpOperand &Operand = Op->getOpOperand(Index);
       revng_assert(equivalent(Operand.get().getType(), OldType));
-      modifyOperandType(Rewriter, Operand, IntType);
+      modifyOperandType<PromotionExtension<OpT>>(Rewriter, Operand, IntType);
     }
 
     return mlir::success();
