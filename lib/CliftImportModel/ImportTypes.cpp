@@ -815,9 +815,13 @@ void clift::importAllModelTypes(const model::Binary &Model,
                                 mlir::ModuleOp Module) {
   clift::setDataModel(Module, Model.targetDataModel());
 
+  // One converter for every type: each import completes every type reachable
+  // from it, so a converter per type rebuilt those types for each type that
+  // reaches them, quadratic in a model whose types reach each other
+  ModelTypeImporter Importer(Module.getContext());
   llvm::SmallVector<mlir::Attribute> TypeAttrs;
   for (const auto &ModelType : Model.TypeDefinitions()) {
-    auto CliftType = clift::importType(Module.getContext(), *ModelType);
+    auto CliftType = Importer.importType(*ModelType);
     TypeAttrs.push_back(mlir::TypeAttr::get(CliftType));
   }
 
