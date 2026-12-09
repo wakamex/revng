@@ -257,8 +257,21 @@ void PECOFFImporter::parseSymbols() {
       continue;
     }
 
-    // Relocate the symbol.
-    MetaAddress Address = toPC(ImageBase + Symbol.getValue());
+    // A symbol's value is an offset in its section, whose virtual address is
+    // relative to the image base: without the section's address, every symbol
+    // of .text at 0x1000 landed 0x1000 bytes early, inside another function
+    int32_t SectionNumber = Symbol.getSectionNumber();
+    if (SectionNumber <= 0)
+      continue;
+    auto MaybeSection = TheBinary.ObjectFile.getSection(SectionNumber);
+    if (auto Error = MaybeSection.takeError()) {
+      revng_log(Log,
+                "Symbol " << *MaybeName << " in an unknown section: "
+                          << toString(std::move(Error)));
+      continue;
+    }
+    uint64_t RVA = (*MaybeSection)->VirtualAddress + Symbol.getValue();
+    MetaAddress Address = toPC(ImageBase + RVA);
     if (Model->Functions().contains(Address))
       continue;
 

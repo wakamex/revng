@@ -645,6 +645,7 @@ model/function-pipe-jobs.S
 model/import-binary/pe-exports.yml
 model/import-binary/pe-headers.yml
 model/microsoft-float-arguments.S
+model/pe-coff-symbol-addresses.S
 model/microsoft-home-space.S
 model/microsoft-home-space-locals.S
 model/microsoft-stack-arguments.S
