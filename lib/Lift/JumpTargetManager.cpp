@@ -248,6 +248,77 @@ bool TDBP::hasFixedTarget(CallInst *Marker) const {
   return Fixed;
 }
 
+/// The register a thunk at \p Target jumps through, if it begins with an
+/// indirect jump through a general purpose register other than the stack
+/// pointer, as MSVC's Control Flow Guard dispatch `jmp rax` and Linux's
+/// retpoline replacements do
+static std::optional<model::Register::Values>
+thunkRegister(const RawBinaryView &View,
+              model::Architecture::Values Architecture,
+              MetaAddress Target) {
+  if (Architecture != model::Architecture::x86_64)
+    return std::nullopt;
+
+  using namespace model::Register;
+  static constexpr Values Registers[] = {
+    rax_x86_64, rcx_x86_64, rdx_x86_64, rbx_x86_64, rsp_x86_64, rbp_x86_64,
+    rsi_x86_64, rdi_x86_64, r8_x86_64,  r9_x86_64,  r10_x86_64, r11_x86_64,
+    r12_x86_64, r13_x86_64, r14_x86_64, r15_x86_64
+  };
+
+  std::optional<unsigned> Index;
+  if (auto Bytes = View.getByAddress(Target, 2);
+      Bytes and (*Bytes)[0] == 0xFF and ((*Bytes)[1] & 0xF8) == 0xE0) {
+    Index = (*Bytes)[1] & 7;
+  } else if (auto Bytes = View.getByAddress(Target, 3);
+             Bytes and (*Bytes)[0] == 0x41 and (*Bytes)[1] == 0xFF
+             and ((*Bytes)[2] & 0xF8) == 0xE0) {
+    Index = 8 + ((*Bytes)[2] & 7);
+  }
+
+  if (not Index or Registers[*Index] == rsp_x86_64)
+    return std::nullopt;
+  return Registers[*Index];
+}
+
+bool TDBP::redirectThroughThunk(CallInst *ExitTBCall, MetaAddress Target) {
+  auto Register = thunkRegister(JTM->binaryView(),
+                                JTM->model()->Architecture(),
+                                Target);
+  if (not Register)
+    return false;
+
+  BasicBlock *BB = ExitTBCall->getParent();
+  Module *M = BB->getModule();
+  GlobalVariable *CSV = M->getGlobalVariable(model::Register::singleCSVName(*Register));
+  if (CSV == nullptr)
+    return false;
+
+  // The store to the PC before the call, which writes the thunk's address
+  GlobalVariable *AddressCSV = PCH->pcCSVs()[3];
+  StoreInst *PCStore = nullptr;
+  for (Instruction *I = ExitTBCall->getPrevNode(); I != nullptr;
+       I = I->getPrevNode()) {
+    auto *Store = dyn_cast<StoreInst>(I);
+    if (Store != nullptr and Store->getPointerOperand() == AddressCSV) {
+      PCStore = Store;
+      break;
+    }
+  }
+  if (PCStore == nullptr
+      or PCStore->getValueOperand()->getType() != CSV->getValueType())
+    return false;
+
+  revng_log(DirectCallLog,
+            "The call in " << getBasicBlockAddress(BB).toString()
+                           << " reaches the thunk " << Target.toString()
+                           << " through "
+                           << model::Register::getName(*Register).str());
+  auto *Load = new LoadInst(CSV->getValueType(), CSV, "", PCStore);
+  PCStore->setOperand(0, Load);
+  return true;
+}
+
 bool TDBP::pinDirectCall(CallInst *ExitTBCall, MetaAddress Target) {
   BasicBlock *BB = ExitTBCall->getParent();
   auto *FunctionCall = functionOrNull(FunctionCallMarker.get(*BB->getModule()));
@@ -379,6 +450,12 @@ bool TDBP::pinMaterializedValues(Function &F) {
         // An indirect call whose only destination is one address, such as a
         // function pointer the loader writes into read-only memory, is a call
         // to that address
+        // A call reaching a thunk to a target in a register, such as Control
+        // Flow Guard's dispatch, is a call through that register
+        if (DirectDestinations.size() == 1 and not HasSymbolDestinations and
+            redirectThroughThunk(Call, DirectDestinations[0])) {
+          continue;
+        }
         if (DirectDestinations.size() == 1 and not HasSymbolDestinations and
             pinDirectCall(Call, DirectDestinations[0])) {
           continue;

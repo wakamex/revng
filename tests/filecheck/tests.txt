@@ -536,6 +536,7 @@ lift/added-function-relift.S
 lift/branch-to-copied-entry.S
 lift/call-inside-function-pe.S
 lift/cpu-state-initializers-layout.S
+lift/control-flow-guard-dispatch.S
 lift/cpuid.S
 lift/dead-csv-out-arguments.S
 lift/direct-tail-call-unknown-stack.S

@@ -113,6 +113,11 @@ private:
   /// a constant, or a load from memory that is read-only once loaded
   bool hasFixedTarget(llvm::CallInst *Marker) const;
 
+  /// If \p Target, the one destination of the indirect call ending in
+  /// \p ExitTBCall, is a thunk to a target in a register, make the call one
+  /// through that register; \return whether it did
+  bool redirectThroughThunk(llvm::CallInst *ExitTBCall, MetaAddress Target);
+
   void pinConstantStoreInternal(MetaAddress Address,
                                 llvm::CallInst *ExitTBCall);
 
