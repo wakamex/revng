@@ -460,6 +460,9 @@ branches:
             - instsimplify
             # After bdce, which drops the register merges a search's loops carry
             - btree-searches
+            # Before exit-ssa makes each phi a variable: a phi of one address
+            # computed on every path becomes that address
+            - fold-identical-incomings
             - exit-ssa
             - arithmetic-to-gep
             - extractvalue-to-gep
