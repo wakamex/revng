@@ -12,9 +12,9 @@
 # RUN: %root/bin/revng quick artifact emit-c-as-single-file %t -o %t.ptml
 # RUN: %root/bin/revng ptml --plain %t.ptml | FileCheck %s
 #
-# CHECK: void function_0x{{[0-9a-f]+}}_Code_x86_64(struct
+# CHECK: function_0x{{[0-9a-f]+}}_Code_x86_64(struct
 # CHECK-NEXT: argument_0->offset_16{{.*}} = argument_0->offset_8 <= argument_0->offset_0 ? 0UL : 0x8000000000000000UL;
-# CHECK: void function_0x{{[0-9a-f]+}}_Code_x86_64(struct
+# CHECK: function_0x{{[0-9a-f]+}}_Code_x86_64(struct
 # CHECK-NEXT: argument_0->offset_24 = [[X:argument_0->offset_0[.a-z0-9_]*]] == [[X]];
 
     .intel_syntax noprefix

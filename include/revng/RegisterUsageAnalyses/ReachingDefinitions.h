@@ -125,13 +125,13 @@ public:
     return Result;
   }
 
-  /// \return the registers with a write reaching \p ProgramPoint on some path
-  ///         along which it has not been read since: a value computed in a
-  ///         loop and read by its next iteration still reaches the exit so
-  static llvm::BitVector computeUnreadSince(const WritersSet &ProgramPoint) {
+  /// \return the registers with a write reaching \p ProgramPoint on some path,
+  ///         read since or not: a value the function computes and copies
+  ///         elsewhere before returning it still reaches the exit
+  static llvm::BitVector computeReaching(const WritersSet &ProgramPoint) {
     llvm::BitVector Result(ProgramPoint.size());
     for (unsigned Index = 0; Index < ProgramPoint.size(); ++Index)
-      Result[Index] = ProgramPoint[Index].Unread.any();
+      Result[Index] = ProgramPoint[Index].Reaching.any();
     return Result;
   }
 

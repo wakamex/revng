@@ -448,7 +448,7 @@ RUAResults analyzeRegisterUsage(Function *F,
     const BitVector &ExitResult = Compute(ExitNode, false);
     const auto &AtExit = AnalysisResult.at(ExitNode).OutValue;
     // csvsInSet holds on to the set it walks
-    BitVector LeftWritten = rua::ReachingDefinitions::computeUnreadSince(AtExit);
+    BitVector LeftWritten = rua::ReachingDefinitions::computeReaching(AtExit);
     for (auto *CSV : Function.Function.csvsInSet(LeftWritten))
       FinalResults.LeftWrittenRegisters.insert(CSV);
     for (auto *CSV : Function.Function.csvsInSet(ExitResult)) {

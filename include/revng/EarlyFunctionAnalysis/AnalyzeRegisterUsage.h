@@ -85,10 +85,12 @@ public:
   /// this function only if it is one of these.
   CSVSet ProducedRegisters;
 
-  /// The registers a write of which reaches the return on some path without
-  /// being read again along it, which ReturnValuesRegisters leaves out when the
-  /// write is read on another path, as a value computed in a loop is by the
-  /// loop's next iteration
+  /// The registers a write of which reaches the return on some path, read
+  /// again along it or not, which ReturnValuesRegisters leaves out when the
+  /// write is read: a value computed in a loop is read by the loop's next
+  /// iteration, and a result is often copied to another register before the
+  /// return, as an integer square root keeps its last estimate. A register a
+  /// call clobbers after the write is left out.
   CSVSet LeftWrittenRegisters;
 
   /// The argument registers this function stores to the register save area
