@@ -2368,6 +2368,26 @@ Changes DetectABI::runAnalyses(MetaAddress EntryAddress,
       ABIResults.ProducedRegisters.insert(CSV);
   }
 
+  // A function callers the binary does not show may read a result from
+  // returns a value in the ABI's first return register when it writes that
+  // register itself on the way to its return, even if a call since clobbers
+  // it under the ABI: MSVC's stack cookie check runs between a virtual
+  // method's write of eax and its return, and keeps eax. A second return
+  // register, such as rdx, which Rust methods write as scratch, still needs
+  // the evidence below.
+  if (HasUnknownCallers) {
+    auto Registers = abi::Definition::get(Binary->DefaultABI())
+                       .GeneralPurposeReturnValueRegisters();
+    if (not Registers.empty()) {
+      abi::Definition::RegisterSet First;
+      First.insert(Registers.front());
+      for (auto *CSV : csvsOf(First))
+        if (ABIResults.LeftWrittenRegisters.contains(CSV)
+            and not ActualCalleeSavedRegs.contains(CSV))
+          ABIResults.ReturnValuesRegisters.insert(CSV);
+    }
+  }
+
   // Callers the binary does not show, such as those calling through a vtable,
   // may read the general purpose registers the ABI returns values in, for
   // instance the result of a call this function returns without reading it. A

@@ -6,14 +6,15 @@
 # estimate in eax and copies it to r8d, so the write of eax that reaches the
 # return is read again along the way. The callee still produces eax, and the
 # caller reading it after the call makes it the return value: `start` stores
-# the square root, not the 5 it had put in eax before the call.
+# the square root, not the 5 it had put in eax before the call, directly or
+# through a variable it also returns, as the entry point leaves it in eax.
 #
 # RUN: clang --target=x86_64-pc-windows-msvc -c %s -o %t.obj
 # RUN: lld-link /entry:start /subsystem:console /nodefaultlib /out:%t %t.obj
 # RUN: %root/bin/revng quick artifact emit-c-as-single-file %t -o %t.c.ptml
 # RUN: sed 's/<[^>]*>//g' %t.c.ptml | FileCheck %s
 #
-# CHECK: segment_{{[0-9]+}}.offset_0 = function_0x{{[0-9a-f]+}}_Code_x86_64(100ULL);
+# CHECK: segment_{{[0-9]+}}.offset_0 = {{(function_0x[0-9a-f]+_Code_x86_64\(100ULL\)|var_[0-9]+)}};
 
     .intel_syntax noprefix
     .text
