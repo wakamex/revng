@@ -1699,32 +1699,85 @@ void SegregateFunctionStack::provideHomeSpace() {
   HasStackArgumentRedirector = true;
 }
 
+/// The distance of \p V from the entry stack pointer, through additions and
+/// subtractions of constants and phis whose incoming values agree, if known
+static std::optional<int64_t>
+offsetFromEntrySP(Value *V,
+                  Value *EntrySP,
+                  DenseMap<Value *, std::optional<int64_t>> &Known) {
+  if (V == EntrySP)
+    return 0;
+  if (auto It = Known.find(V); It != Known.end())
+    return It->second;
+  // Unknown while it is being computed, which ends a cycle through a phi
+  Known[V] = std::nullopt;
+
+  std::optional<int64_t> Result;
+  if (auto *Binary = dyn_cast<BinaryOperator>(V)) {
+    auto *Constant = dyn_cast<ConstantInt>(Binary->getOperand(1));
+    if (Constant != nullptr
+        and (Binary->getOpcode() == Instruction::Add
+             or Binary->getOpcode() == Instruction::Sub)) {
+      if (auto Base = offsetFromEntrySP(Binary->getOperand(0), EntrySP, Known)) {
+        int64_t Delta = Constant->getSExtValue();
+        Result = Binary->getOpcode() == Instruction::Add ? *Base + Delta :
+                                                           *Base - Delta;
+      }
+    }
+  } else if (auto *Phi = dyn_cast<PHINode>(V)) {
+    for (Value *Incoming : Phi->incoming_values()) {
+      auto Offset = offsetFromEntrySP(Incoming, EntrySP, Known);
+      if (not Offset or (Result and *Result != *Offset)) {
+        Result = std::nullopt;
+        break;
+      }
+      Result = Offset;
+    }
+  }
+
+  Known[V] = Result;
+  return Result;
+}
+
 /// An address in the home space computed from the entry stack pointer, such
 /// as one passed to a callee, is not a memory access the redirectors see: it
-/// becomes the same address in the home space local
+/// becomes the same address in the home space local. The address may be built
+/// on a stack pointer value merged from several paths; a use that only adds
+/// to it again is left to the use of the result.
 void SegregateFunctionStack::redirectHomeSpaceAddresses() {
   if (HomeSpaceIntAddress == nullptr or InitLocalSPCall == nullptr)
     return;
 
-  uint64_t Begin = SSA.CallInstructionPushSize;
-  uint64_t End = Begin + HomeSpaceSize;
-  for (llvm::User *User : llvm::make_early_inc_range(InitLocalSPCall->users())) {
-    auto *Add = dyn_cast<BinaryOperator>(User);
-    if (Add == nullptr or Add->getOpcode() != Instruction::Add)
-      continue;
-    auto *Offset = dyn_cast<ConstantInt>(Add->getOperand(1));
-    if (Offset == nullptr or Add->getOperand(0) != InitLocalSPCall)
-      continue;
-    uint64_t SPOffset = Offset->getZExtValue();
-    if (SPOffset < Begin or SPOffset >= End)
-      continue;
+  int64_t Begin = SSA.CallInstructionPushSize;
+  int64_t End = Begin + HomeSpaceSize;
+  DenseMap<Value *, std::optional<int64_t>> Known;
+  SmallVector<std::pair<Use *, int64_t>, 8> Uses;
+  for (BasicBlock &BB : *NewFunction) {
+    for (Instruction &I : BB) {
+      if (not isa<BinaryOperator>(&I) and not isa<PHINode>(&I))
+        continue;
+      auto Offset = offsetFromEntrySP(&I, InitLocalSPCall, Known);
+      if (not Offset or *Offset < Begin or *Offset >= End)
+        continue;
+      for (Use &U : I.uses()) {
+        auto *User = dyn_cast<Instruction>(U.getUser());
+        if (User != nullptr and (isa<BinaryOperator>(User) or isa<PHINode>(User))
+            and offsetFromEntrySP(User, InitLocalSPCall, Known))
+          continue;
+        Uses.push_back({ &U, *Offset - Begin });
+      }
+    }
+  }
 
-    revng::IRBuilder B(Add);
+  for (auto [U, Delta] : Uses) {
+    auto *User = cast<Instruction>(U->getUser());
+    Instruction *Point = User;
+    if (auto *Phi = dyn_cast<PHINode>(User))
+      Point = Phi->getIncomingBlock(*U)->getTerminator();
+    revng::IRBuilder B(Point);
     Value *Address = B.CreateAdd(HomeSpaceIntAddress,
-                                 ConstantInt::get(Add->getType(),
-                                                  SPOffset - Begin));
-    Add->replaceAllUsesWith(Address);
-    eraseFromParent(Add);
+                                 ConstantInt::get(U->get()->getType(), Delta));
+    U->set(Address);
   }
 }
 
