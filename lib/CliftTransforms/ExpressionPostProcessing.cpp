@@ -72,6 +72,27 @@ struct AddNegatedImmediatePattern : mlir::OpRewritePattern<AddOp> {
   }
 };
 
+/// `p + -N` becomes `p - N`. Beside readability, the C means something else:
+/// an unsigned offset with the sign bit set added to a pointer is an offset
+/// past the end of the address space, so a compiler may assume the addition
+/// does not wrap, and Clang folds `p + -1ULL` to a constant -1.
+struct PtrAddNegatedImmediatePattern : mlir::OpRewritePattern<PtrAddOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  mlir::LogicalResult matchAndRewrite(PtrAddOp Op,
+                                      mlir::PatternRewriter &Rewriter) const
+    override {
+    ImmediateOp N = negatedImmediate(Op.getOffset());
+    if (not N)
+      return mlir::failure();
+    Rewriter.replaceOpWithNewOp<PtrSubOp>(Op,
+                                          Op.getType(),
+                                          Op.getPointer(),
+                                          N.getResult());
+    return mlir::success();
+  }
+};
+
 /// `x & -N` becomes `x & ~(N - 1)`, the same bits: a mask clearing bits
 /// printed as `& -33555457U` beside the hexadecimal masks that set them, where
 /// `& ~0x2000400U` names the bits it clears
@@ -225,7 +246,8 @@ struct ExpressionPostProcessingPass
 
     expression_post_processing::populateWithGenerated(Set);
     Set.add<expression_post_processing::AddNegatedImmediatePattern,
-            expression_post_processing::AndNegatedImmediatePattern>(Context);
+            expression_post_processing::AndNegatedImmediatePattern,
+            expression_post_processing::PtrAddNegatedImmediatePattern>(Context);
     {
       using namespace expression_post_processing;
       Set.add<TestSubtractionPattern,

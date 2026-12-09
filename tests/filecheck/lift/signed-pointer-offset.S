@@ -14,7 +14,7 @@
 #
 # CHECK: do {
 # CHECK-NOT: + -8UL
-# CHECK: (generic8_t *) argument_0 + (int64_t) (argument_1 << 3UL) + -8L
+# CHECK: (generic8_t *) argument_0 + (int64_t) (argument_1 << 3UL) - 8L
 # CHECK: } while
 
 .text

@@ -7,7 +7,9 @@
 // hexadecimal from 0x100 on, so an event ID check reads `x - 0xD02A3U` rather
 // than `x + -852643U`; and `x & -N` becomes `x & ~(N - 1)`, so a mask clearing
 // bits reads `x & ~0x2000400U` rather than `x & -33555457U`. Other uses keep
-// the negation. A const operand leaves the result non-const.
+// the negation. A const operand leaves the result non-const. A pointer plus an
+// unsigned offset with the sign bit set, which a C compiler may take as never
+// wrapping, becomes a pointer minus the offset's negation.
 
 // RUN: %root/bin/revng clift-opt %s --post-process-expressions | FileCheck %s
 
@@ -19,6 +21,10 @@
 
 !f = !clift.func<"/model-type/1001" : !void(!uint32_t)>
 !g = !clift.func<"/model-type/1002" : !void(!cuint32_t)>
+!uint8_t = !clift.int<unsigned 1>
+!uint8_t$ptr = !clift.ptr<8 to !uint8_t>
+!uint64_t = !clift.int<unsigned 8>
+!h = !clift.func<"/model-type/1003" : !void(!uint8_t$ptr)>
 
 module attributes {clift.module} {
   clift.func @f<!f>(%arg0 : !uint32_t) -> !void {
@@ -74,6 +80,16 @@ module attributes {clift.module} {
       %0 = clift.imm 4261411839 : !uint32_t
       %1 = clift.bitand %arg0, %0 : (!cuint32_t, !uint32_t) -> !uint32_t
       clift.yield %1 : !uint32_t
+    }
+  }
+  // CHECK-LABEL: @h
+  clift.func @h<!h>(%arg0 : !uint8_t$ptr) -> !void {
+    clift.expr {
+      // CHECK: [[ONE:%[A-Za-z0-9]+]] = clift.imm 1 : !uint64_t
+      // CHECK: clift.ptr_sub %arg0, [[ONE]]
+      %0 = clift.imm 18446744073709551615 : !uint64_t
+      %1 = clift.ptr_add %arg0, %0 : (!uint8_t$ptr, !uint64_t)
+      clift.yield %1 : !uint8_t$ptr
     }
   }
 }
