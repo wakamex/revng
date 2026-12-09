@@ -463,6 +463,8 @@ branches:
             # Before exit-ssa makes each phi a variable: a phi of one address
             # computed on every path becomes that address
             - fold-identical-incomings
+            # Runs of word copies between two places become one memcpy each
+            - merge-word-copies
             - exit-ssa
             - arithmetic-to-gep
             - extractvalue-to-gep

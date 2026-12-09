@@ -617,6 +617,7 @@ llvm-passes/remove-extractvalues.ll
 llvm-passes/scope-graph-dumper.ll
 llvm-passes/select-scope.ll
 llvm-passes/fold-identical-incomings.ll
+llvm-passes/merge-word-copies.ll
 llvm-passes/parity-flag-values.ll
 llvm-passes/simplify-comparisons.ll
 llvm-passes/slim-down-helpers-module-constants.ll

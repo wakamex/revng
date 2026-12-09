@@ -17,6 +17,7 @@ revng_add_analyses_library_internal(
   SplitStructPhis.cpp
   LegalizeIntegerWidthsPass.cpp
   LoopRewriteWithCanonicalIV.cpp
+  MergeWordCopiesPass.cpp
   FoldIdenticalIncomingsPass.cpp
   ParityFlagValuesPass.cpp
   PeepholeOptimizationPass.cpp
