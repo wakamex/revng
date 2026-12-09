@@ -27,6 +27,12 @@ struct RegisterWriters {
   /// not been read since
   llvm::BitVector Unread;
 
+  /// Set of writes that reach this point on some path without another write
+  /// of the register since, whatever a call clobbers: the function's own last
+  /// value of the register, which a callee that keeps the register does not
+  /// change
+  llvm::BitVector Written;
+
   bool operator==(const RegisterWriters &Other) const = default;
 
   RegisterWriters &operator|=(const RegisterWriters &Other) {
@@ -34,6 +40,7 @@ struct RegisterWriters {
     Read |= Other.Read;
     Consumed |= Other.Consumed;
     Unread |= Other.Unread;
+    Written |= Other.Written;
     return *this;
   }
 
@@ -42,6 +49,7 @@ struct RegisterWriters {
     Read &= Other.Read;
     Consumed &= Other.Consumed;
     Unread &= Other.Unread;
+    Written &= Other.Written;
     return *this;
   }
 };
@@ -101,6 +109,7 @@ public:
       Default[I].Read.resize(CSVWriteIndex[I]);
       Default[I].Consumed.resize(CSVWriteIndex[I]);
       Default[I].Unread.resize(CSVWriteIndex[I]);
+      Default[I].Written.resize(CSVWriteIndex[I]);
     }
   }
 
@@ -125,13 +134,15 @@ public:
     return Result;
   }
 
-  /// \return the registers with a write reaching \p ProgramPoint on some path,
-  ///         read since or not: a value the function computes and copies
-  ///         elsewhere before returning it still reaches the exit
-  static llvm::BitVector computeReaching(const WritersSet &ProgramPoint) {
+  /// \return the registers with a write of the function's own reaching
+  ///         \p ProgramPoint on some path, read since or not, and whatever a
+  ///         call since clobbers: a value the function computes and copies
+  ///         elsewhere before returning it still reaches the exit, and so does
+  ///         one a callee that keeps the register leaves in place
+  static llvm::BitVector computeWritten(const WritersSet &ProgramPoint) {
     llvm::BitVector Result(ProgramPoint.size());
     for (unsigned Index = 0; Index < ProgramPoint.size(); ++Index)
-      Result[Index] = ProgramPoint[Index].Reaching.any();
+      Result[Index] = ProgramPoint[Index].Written.any();
     return Result;
   }
 
@@ -172,6 +183,8 @@ public:
         Writes.Reaching.set(WriteToIndex.find(&Operation)->second);
         Writes.Unread.reset();
         Writes.Unread.set(WriteToIndex.find(&Operation)->second);
+        Writes.Written.reset();
+        Writes.Written.set(WriteToIndex.find(&Operation)->second);
       } break;
       case OperationType::Clobber: {
         Writes.Reaching.reset();

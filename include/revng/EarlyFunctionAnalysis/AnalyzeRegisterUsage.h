@@ -89,8 +89,11 @@ public:
   /// again along it or not, which ReturnValuesRegisters leaves out when the
   /// write is read: a value computed in a loop is read by the loop's next
   /// iteration, and a result is often copied to another register before the
-  /// return, as an integer square root keeps its last estimate. A register a
-  /// call clobbers after the write is left out.
+  /// return, as an integer square root keeps its last estimate. A call after
+  /// the write does not remove it: under a C ABI every call clobbers the ABI's
+  /// volatile registers, and a function setting al before calling a stack
+  /// cookie check, which keeps rax, still returns al. Only another write of
+  /// the register replaces it.
   CSVSet LeftWrittenRegisters;
 
   /// The argument registers this function stores to the register save area

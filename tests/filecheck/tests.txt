@@ -511,6 +511,7 @@ detect-abi/loop-computed-return.S
 detect-abi/overlapping-indirect-branch.S
 detect-abi/raw-argument-order.S
 detect-abi/relocated-code-pointer.S
+detect-abi/return-value-across-cookie-check.S
 detect-abi/return-value-read-before-return.S
 detect-abi/returned-vector-result.S
 detect-abi/reuse-preliminary.S
