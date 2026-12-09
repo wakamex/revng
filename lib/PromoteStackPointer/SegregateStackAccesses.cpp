@@ -16,6 +16,7 @@
 
 #include "revng/ABI/FunctionType/Layout.h"
 #include "revng/ABI/ModelHelpers.h"
+#include "revng/Model/ABI/Definition.h"
 #include "revng/LocalVariables/LocalVariableBuilder.h"
 #include "revng/MFP/MFP.h"
 #include "revng/MFP/SetLattices.h"
@@ -1022,6 +1023,10 @@ private:
   bool HasStackArgumentRedirector = false;
   llvm::Value *ReturnValueAllocation = nullptr;
   llvm::Value *ReturnValueIntAddress = nullptr;
+  /// The integer address of the local holding the home space, for an ABI that
+  /// reserves one above the return address, otherwise null
+  llvm::Value *HomeSpaceIntAddress = nullptr;
+  uint64_t HomeSpaceSize = 0;
 
   // Populated by segregate()
   llvm::CallInst *InitLocalSPCall = nullptr;
@@ -1068,6 +1073,8 @@ private:
   void prepareReturnValueStorage();
   void lowerArguments(revng::IRBuilder &B);
   void lowerReturnValues(revng::IRBuilder &B);
+  void provideHomeSpace();
+  void redirectHomeSpaceAddresses();
 
   /// Record a stack argument's storage in the function-level redirector.
   ///
@@ -1171,6 +1178,8 @@ void SegregateFunctionStack::upgrade() {
   lowerArguments(B);
 
   lowerReturnValues(B);
+
+  provideHomeSpace();
 
   for (BasicBlock &BB : *NewFunction) {
     revng_assert(BB.getTerminator() != nullptr);
@@ -1659,7 +1668,69 @@ void SegregateFunctionStack::redirectMemoryAccesses() {
   }
 }
 
+/// Microsoft's x64 ABI reserves 32 bytes above the return address, the home
+/// space, which the callee owns: MSVC spills arguments there and keeps locals
+/// there, and passes their addresses to callees. The space is not a stack
+/// argument, so its accesses stayed relative to the entry stack pointer, past
+/// the end of the stack frame variable: `&stack + 0x78` in a frame of 0x68
+/// bytes overwrote the return address of the recompiled function. It becomes a
+/// local of its own.
+///
+/// A raw prototype's stack arguments start at the home space and already give
+/// it storage; a C prototype's start past it.
+void SegregateFunctionStack::provideHomeSpace() {
+  const auto &Prototype = *SSA.Binary.prototypeOrDefault(ModelFunction
+                                                           .prototype());
+  auto *CABI = llvm::dyn_cast<model::CABIFunctionDefinition>(&Prototype);
+  if (CABI == nullptr)
+    return;
+  HomeSpaceSize = abi::Definition::get(CABI->ABI()).UnusedStackArgumentBytes();
+  if (HomeSpaceSize == 0)
+    return;
+
+  SSA.VariableBuilder.setTargetFunction(NewFunction);
+  auto Type = model::ArrayType::make(model::PrimitiveType::makeGeneric(1),
+                                     HomeSpaceSize);
+  HomeSpaceIntAddress = SSA.VariableBuilder
+                          .createLocalVariableAndTakeIntAddress(*Type)
+                          .second;
+  recordFunctionStackArgument(StackSpan{ 0, HomeSpaceSize },
+                              HomeSpaceIntAddress);
+  HasStackArgumentRedirector = true;
+}
+
+/// An address in the home space computed from the entry stack pointer, such
+/// as one passed to a callee, is not a memory access the redirectors see: it
+/// becomes the same address in the home space local
+void SegregateFunctionStack::redirectHomeSpaceAddresses() {
+  if (HomeSpaceIntAddress == nullptr or InitLocalSPCall == nullptr)
+    return;
+
+  uint64_t Begin = SSA.CallInstructionPushSize;
+  uint64_t End = Begin + HomeSpaceSize;
+  for (llvm::User *User : llvm::make_early_inc_range(InitLocalSPCall->users())) {
+    auto *Add = dyn_cast<BinaryOperator>(User);
+    if (Add == nullptr or Add->getOpcode() != Instruction::Add)
+      continue;
+    auto *Offset = dyn_cast<ConstantInt>(Add->getOperand(1));
+    if (Offset == nullptr or Add->getOperand(0) != InitLocalSPCall)
+      continue;
+    uint64_t SPOffset = Offset->getZExtValue();
+    if (SPOffset < Begin or SPOffset >= End)
+      continue;
+
+    revng::IRBuilder B(Add);
+    Value *Address = B.CreateAdd(HomeSpaceIntAddress,
+                                 ConstantInt::get(Add->getType(),
+                                                  SPOffset - Begin));
+    Add->replaceAllUsesWith(Address);
+    eraseFromParent(Add);
+  }
+}
+
 void SegregateFunctionStack::adjustStackFrame() {
+  redirectHomeSpaceAddresses();
+
   if (InitLocalSPCall == nullptr or ModelFunction.StackFrame().Type().isEmpty())
     return;
 
