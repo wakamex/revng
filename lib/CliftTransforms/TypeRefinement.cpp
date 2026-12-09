@@ -186,6 +186,33 @@ static mlir::Type unwrapSomeTypes(mlir::Type T, size_t Count) {
   return T;
 }
 
+/// Whether \p Outer begins with an object of type \p Inner, through its fields
+/// at offset 0, as a derived class begins with its base class
+static bool startsWith(mlir::Type Outer, mlir::Type Inner) {
+  mlir::Type T = fullyUnwrapType(Outer).first;
+  Inner = fullyUnwrapType(Inner).first;
+  for (unsigned Depth = 0; Depth < 16; ++Depth) {
+    auto Struct = mlir::dyn_cast<StructType>(T);
+    if (not Struct)
+      return false;
+
+    mlir::Type First;
+    for (FieldAttr Field : Struct.getFields()) {
+      if (Field.getOffset() == 0) {
+        First = Field.getType();
+        break;
+      }
+    }
+    if (not First)
+      return false;
+
+    T = fullyUnwrapType(First).first;
+    if (equivalent(T, Inner))
+      return true;
+  }
+  return false;
+}
+
 } // namespace
 
 std::partial_ordering clift::compareTypeRefinement(mlir::Type T1,
@@ -242,6 +269,17 @@ std::partial_ordering clift::compareTypeRefinement(mlir::Type T1,
       return std::partial_ordering::less;
     if (C1 == Pointee::Data and C2 == Pointee::Unknown)
       return std::partial_ordering::greater;
+
+    // A pointer to a struct that begins with another struct, as a derived
+    // class begins with its base, says more about the object: a variable
+    // holding both a CUnit * field and a CAgent * that a handle resolves to
+    // is a CUnit *, so calls through its CUnit vtable need no cast
+    if (C1 == Pointee::Data and C2 == Pointee::Data) {
+      if (startsWith(P1.getPointeeType(), P2.getPointeeType()))
+        return std::partial_ordering::greater;
+      if (startsWith(P2.getPointeeType(), P1.getPointeeType()))
+        return std::partial_ordering::less;
+    }
   }
 
   if (TypeTable::ordered(K1, K2))

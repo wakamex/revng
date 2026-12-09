@@ -469,6 +469,7 @@ clift/type-refinement/backward-neg-refinement.mlir
 clift/type-refinement/backward-ternary-refinement.mlir
 clift/type-refinement/backward-variable-refinement.mlir
 clift/type-refinement/forward-add-refinement.mlir
+clift/type-refinement/forward-derived-pointer-refinement.mlir
 clift/type-refinement/forward-neg-refinement.mlir
 clift/type-refinement/forward-pointer-variable-refinement.mlir
 clift/type-refinement/forward-ternary-refinement.mlir
