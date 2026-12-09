@@ -192,7 +192,7 @@ extern void const *undef_value(size_t size);
 // Don't do anything, __typeof__ is already available
 #elif __STDC_VERSION__ >= 202311L // C23 has typeof
 // The macro is variadic so we can pass in expressions that contain commas.
-#define __typeof__(...) typeof((__VA_ARGS__))
+#define __typeof__(...) typeof(__VA_ARGS__)
 #else
 #error "Neither (C23) typeof nor the __typeof__ compiler extension is available"
 #endif
