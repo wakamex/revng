@@ -583,6 +583,7 @@ lift/translate-only-live-code-noreturn-call-pe.S
 lift/translate-only-live-code-noreturn-callee-pe.S
 lift/translate-only-live-code-pe.S
 lift/trap-check-kept.S
+lift/two-level-jump-table.S
 lift/unbounded-relative-jump-table.S
 lift/unwind-entry-after-call-pe.S
 lift/unwind-entry-after-call.S

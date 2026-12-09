@@ -365,10 +365,13 @@ public:
 
   llvm::Function *aviMarker() const { return ValueMaterializerMarker; }
 
+  /// \p IsJump tells, for a value written in the PC, that its exit is a jump
+  /// rather than a call
   void registerValue(MetaAddress Address,
                      Value *OriginalValue,
                      Value *ValueToTrack,
-                     TrackedValueType Type) {
+                     TrackedValueType Type,
+                     bool IsJump = false) {
     revng_assert(Address.isValid());
 
     Instruction *InstructionToTrack = dyn_cast<Instruction>(ValueToTrack);
@@ -384,8 +387,13 @@ public:
     // Configure ValueMaterializer
     switch (Type) {
     case TrackedInstructionType::WrittenInPC:
-      // We do not think it's beneficial to traverse more than one load
-      MaxLoad = 1;
+      // A jump table can be two levels deep: MSVC loads a byte index from one
+      // table and the target's offset from another, indexed by that byte, in
+      // functions such as leaves that have no unwind information for the
+      // table reading fallback to use. A call keeps one load: a second one
+      // reads through a vtable, and resolving a virtual call to its one
+      // implementation loses that implementation as a function of its own.
+      MaxLoad = IsJump ? 2 : 1;
       break;
     case TrackedInstructionType::LoadTarget:
     case TrackedInstructionType::StoreTarget:
@@ -1336,10 +1344,21 @@ void RootAnalyzer::cloneOptimizeAndHarvest(Function *TheFunction) {
     Builder.SetInsertPoint(cast<CallInst>(&*It->second));
     ProgramCounterHandler *PCH = JTM.programCounterHandler();
     Instruction *ComposedIntegerPC = PCH->composeIntegerPC(Builder);
+
+    // A call has a function_call marker among the markers before exit_tb
+    bool IsCall = false;
+    if (auto *FunctionCall = functionOrNull(FunctionCallMarker.get(TheModule)))
+      for (Instruction *I = Call->getPrevNode(); I != nullptr and isMarker(I);
+           I = I->getPrevNode())
+        if (auto *Marker = dyn_cast<CallInst>(I);
+            Marker != nullptr and getCalledFunction(Marker) == FunctionCall)
+          IsCall = true;
+
     AR.registerValue(getPC(Call).first,
                      Call,
                      ComposedIntegerPC,
-                     TrackedInstructionType::WrittenInPC);
+                     TrackedInstructionType::WrittenInPC,
+                     /*IsJump=*/not IsCall);
     ++Exits;
   }
 
