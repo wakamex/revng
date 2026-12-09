@@ -405,3 +405,43 @@ int rr_ucmp_impl(const void *lhs, const void *rhs, size_t size)
     check_size(size);
     return compare(lhs, rhs, size);
 }
+
+/* The btree-searches pass replaces a Rust BTreeMap search with these: from
+   the root, each node's keys are scanned in order until one is not less than
+   the key; an equal one is found, otherwise the search goes down the edge
+   before it, or ends at a leaf with the index where the key would go. A node
+   holds its key count as 16 bits at len_offset, its keys as 64-bit values
+   from keys_offset and, above the leaves, its children from edges_offset. */
+struct revng_btree_search_result {
+  uint64_t found;
+  uint64_t node;
+  uint64_t height;
+  uint64_t index;
+};
+
+#define REVNG_BTREE_SEARCH(NAME, KEY_TYPE)                                     \
+  struct revng_btree_search_result NAME(uint64_t node, uint64_t height,       \
+                                        uint64_t key, uint64_t len_offset,    \
+                                        uint64_t keys_offset,                 \
+                                        uint64_t edges_offset) {              \
+    for (;;) {                                                                \
+      uint16_t len;                                                           \
+      memcpy(&len, (const char *) node + len_offset, sizeof(len));            \
+      uint64_t index = 0;                                                     \
+      for (; index < len; ++index) {                                          \
+        KEY_TYPE current;                                                     \
+        memcpy(&current, (const char *) node + keys_offset + 8 * index, 8);  \
+        if (current == (KEY_TYPE) key)                                        \
+          return (struct revng_btree_search_result){ 1, node, height, index }; \
+        if (current > (KEY_TYPE) key)                                         \
+          break;                                                              \
+      }                                                                       \
+      if (height == 0)                                                        \
+        return (struct revng_btree_search_result){ 0, node, 0, index };       \
+      memcpy(&node, (const char *) node + edges_offset + 8 * index, 8);      \
+      --height;                                                               \
+    }                                                                         \
+  }
+
+REVNG_BTREE_SEARCH(btree_search_u64, uint64_t)
+REVNG_BTREE_SEARCH(btree_search_i64, int64_t)
