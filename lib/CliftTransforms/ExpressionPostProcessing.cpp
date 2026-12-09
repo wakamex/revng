@@ -66,7 +66,8 @@ struct AddNegatedImmediatePattern : mlir::OpRewritePattern<AddOp> {
                    mlir::IntegerAttr::get(Rewriter.getContext(), Radix));
       });
     }
-    Rewriter.replaceOpWithNewOp<SubOp>(Op, Lhs, N.getResult());
+    // The operation's own type: an operand may be const, which a result is not
+    Rewriter.replaceOpWithNewOp<SubOp>(Op, Op.getType(), Lhs, N.getResult());
     return mlir::success();
   }
 };
@@ -91,12 +92,12 @@ struct AndNegatedImmediatePattern : mlir::OpRewritePattern<BitwiseAndOp> {
 
     llvm::APInt Bits = N.getValue() - 1;
     auto Kept = Rewriter.create<ImmediateOp>(N.getLoc(), N.getType(), Bits);
-    auto Not = Rewriter.create<BitwiseNotOp>(N.getLoc(), Kept);
+    auto Not = Rewriter.create<BitwiseNotOp>(N.getLoc(), N.getType(), Kept);
     mlir::Value Other = OnRight ? Op.getLhs() : Op.getRhs();
     if (OnRight)
-      Rewriter.replaceOpWithNewOp<BitwiseAndOp>(Op, Other, Not);
+      Rewriter.replaceOpWithNewOp<BitwiseAndOp>(Op, Op.getType(), Other, Not);
     else
-      Rewriter.replaceOpWithNewOp<BitwiseAndOp>(Op, Not, Other);
+      Rewriter.replaceOpWithNewOp<BitwiseAndOp>(Op, Op.getType(), Not, Other);
     return mlir::success();
   }
 };
@@ -129,7 +130,7 @@ struct EnumComparisonPattern : mlir::OpRewritePattern<CmpT> {
         continue;
 
       auto Name = Rewriter.create<ImmediateOp>(N.getLoc(),
-                                               Value.getType(),
+                                               removeConst(Value.getType()),
                                                N.getValue());
       if (CastOnLeft)
         Rewriter.replaceOpWithNewOp<CmpT>(Op, Value, Name);

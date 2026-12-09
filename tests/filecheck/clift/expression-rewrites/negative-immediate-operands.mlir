@@ -7,7 +7,7 @@
 // hexadecimal from 0x100 on, so an event ID check reads `x - 0xD02A3U` rather
 // than `x + -852643U`; and `x & -N` becomes `x & ~(N - 1)`, so a mask clearing
 // bits reads `x & ~0x2000400U` rather than `x & -33555457U`. Other uses keep
-// the negation.
+// the negation. A const operand leaves the result non-const.
 
 // RUN: %root/bin/revng clift-opt %s --post-process-expressions | FileCheck %s
 
@@ -15,7 +15,10 @@
 
 !uint32_t = !clift.int<unsigned 4>
 
+!cuint32_t = !clift.const<!uint32_t>
+
 !f = !clift.func<"/model-type/1001" : !void(!uint32_t)>
+!g = !clift.func<"/model-type/1002" : !void(!cuint32_t)>
 
 module attributes {clift.module} {
   clift.func @f<!f>(%arg0 : !uint32_t) -> !void {
@@ -56,5 +59,21 @@ module attributes {clift.module} {
       clift.yield %1 : !uint32_t
     }
     // CHECK: }
+  }
+  // CHECK-LABEL: @g
+  clift.func @g<!g>(%arg0 : !cuint32_t) -> !void {
+    clift.expr {
+      // CHECK: clift.sub %arg0, {{%[A-Za-z0-9]+}} : (!clift.const<!uint32_t>, !uint32_t)
+      %0 = clift.imm 4294114653 : !uint32_t
+      %1 = clift.add %arg0, %0 : (!cuint32_t, !uint32_t) -> !uint32_t
+      clift.yield %1 : !uint32_t
+    }
+    clift.expr {
+      // CHECK: [[NOT:%[A-Za-z0-9]+]] = clift.bitnot {{%[A-Za-z0-9]+}} : !uint32_t
+      // CHECK: clift.bitand %arg0, [[NOT]] : (!clift.const<!uint32_t>, !uint32_t)
+      %0 = clift.imm 4261411839 : !uint32_t
+      %1 = clift.bitand %arg0, %0 : (!cuint32_t, !uint32_t) -> !uint32_t
+      clift.yield %1 : !uint32_t
+    }
   }
 }

@@ -18,6 +18,7 @@
 !id = !clift.enum<"/type-definition/1-EnumDefinition" as "id" : !uint32_t { "" : 852292, "" : 852296 }>
 
 !f = !clift.func<"/model-type/1001" : !void(!id)>
+!g = !clift.func<"/model-type/1002" : !void(!clift.const<!id>)>
 
 module attributes {clift.module} {
   clift.func @f<!f>(%arg0 : !id) -> !void {
@@ -68,5 +69,16 @@ module attributes {clift.module} {
     } case 7 {
     }
     // CHECK: }
+  }
+  // CHECK-LABEL: @g
+  clift.func @g<!g>(%arg0 : !clift.const<!id>) -> !void {
+    clift.expr {
+      // CHECK: [[NAME:%[A-Za-z0-9]+]] = clift.imm 852292 : !id
+      // CHECK: clift.eq %arg0, [[NAME]] : (!clift.const<!id>, !id)
+      %0 = clift.bitcast %arg0 : !clift.const<!id> -> !uint32_t
+      %1 = clift.imm 852292 : !uint32_t
+      %2 = clift.eq %0, %1 : !uint32_t
+      clift.yield %2 : !clift.bool
+    }
   }
 }
