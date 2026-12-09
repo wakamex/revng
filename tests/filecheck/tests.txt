@@ -621,6 +621,7 @@ llvm-passes/select-scope.ll
 llvm-passes/fold-identical-incomings.ll
 llvm-passes/merge-word-copies.ll
 llvm-passes/parity-flag-values.ll
+llvm-passes/stack-bounds-through-merged-addresses.ll
 llvm-passes/simplify-comparisons.ll
 llvm-passes/slim-down-helpers-module-constants.ll
 llvm-passes/slim-down-helpers-module.ll

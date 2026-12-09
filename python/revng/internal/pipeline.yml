@@ -350,6 +350,9 @@ branches:
           passes:
             - remove-stack-alignment
             - instrument-stack-accesses
+            # Branches cloned from one block compute the same stack address,
+            # and a phi of those addresses hides it from the bounds below
+            - fold-identical-incomings
             - instcombine
             - remove-extractvalues
             - loop-rotate
