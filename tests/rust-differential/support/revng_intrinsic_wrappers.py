@@ -72,7 +72,26 @@ def width(c_type):
     return int(match[1])
 
 
+# llvm.memcpy, which rev.ng emits for a run of word copies, takes two pointers,
+# a length and an i1 volatile flag; the helper passes the flag as a byte
+MEMCPY = "llvm.memcpy.p0.p0.i64"
+
+
+def memcpy_wrapper(result, parameters):
+    if result != "void" or parameters != ("void *", "void *", "generic64_t", "generic8_t"):
+        raise ValueError(f"helper signature does not fit {MEMCPY}")
+    return (
+        f"declare void @{MEMCPY}(ptr, ptr, i64, i1)\n\n"
+        f"define void @{MEMCPY.replace('.', '_')}(ptr %0, ptr %1, i64 %2, i8 %3) {{\n"
+        f"  call void @{MEMCPY}(ptr %0, ptr %1, i64 %2, i1 false)\n"
+        "  ret void\n"
+        "}\n"
+    )
+
+
 def wrapper(intrinsic, result, parameters):
+    if intrinsic == MEMCPY:
+        return memcpy_wrapper(result, parameters)
     family, overload = intrinsic.rsplit(".", 1)
     if family not in OPERANDS:
         raise ValueError(f"unsupported intrinsic {intrinsic}")
