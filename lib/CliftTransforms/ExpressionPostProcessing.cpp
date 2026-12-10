@@ -93,6 +93,107 @@ struct PtrAddNegatedImmediatePattern : mlir::OpRewritePattern<PtrAddOp> {
   }
 };
 
+/// A float read through a pointer to an integer of its size, as from a field
+/// the data layout analysis typed by size, printed as
+/// `bit_cast(float32_t, *(generic32_t *) p)`; it is `*(float32_t *) p`, the
+/// read the machine code makes, without the macro
+struct FloatLoadBitCastPattern : mlir::OpRewritePattern<BitCastOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  mlir::LogicalResult matchAndRewrite(BitCastOp Op,
+                                      mlir::PatternRewriter &Rewriter) const
+    override {
+    if (not clift::unwrapped_isa<FloatType>(Op.getType()))
+      return mlir::failure();
+    auto Load = Op.getValue().getDefiningOp<IndirectionOp>();
+    if (not Load or not Load->hasOneUse())
+      return mlir::failure();
+    auto Pointer = clift::unwrapped_dyn_cast<PointerType>(Load.getPointer()
+                                                            .getType());
+    if (not Pointer)
+      return mlir::failure();
+
+    auto FloatPointer = PointerType::get(removeConst(Op.getType()),
+                                         Pointer.getPointerSize());
+    auto Cast = Rewriter.create<BitCastOp>(Op.getLoc(),
+                                           FloatPointer,
+                                           Load.getPointer());
+    Rewriter.replaceOpWithNewOp<IndirectionOp>(Op,
+                                               removeConst(Op.getType()),
+                                               Cast);
+    return mlir::success();
+  }
+};
+
+struct UnionMember {
+  uint64_t Index;
+  /// As accessing it gives it: const in a const union
+  mlir::Type Type;
+};
+
+/// The first member of the union \p Type whose type is \p Member, if \p Type
+/// is a union
+static std::optional<UnionMember> unionMemberOfType(mlir::Type Type,
+                                                    mlir::Type Member) {
+  auto Union = mlir::dyn_cast<UnionType>(collapseTypedefs(Type));
+  if (not Union)
+    return std::nullopt;
+  for (auto [Index, Field] : llvm::enumerate(Union.getFields())) {
+    if (removeConst(Field.getType()) != removeConst(Member))
+      continue;
+    mlir::Type FieldType = Field.getType();
+    if (isConst(Union))
+      FieldType = addConst(FieldType);
+    return UnionMember{ Index, FieldType };
+  }
+  return std::nullopt;
+}
+
+/// A union read as one of its members' types, printed as
+/// `bit_cast(generic64_t, p->x38)`, is that member: `p->x38.member_0`
+struct UnionReadBitCastPattern : mlir::OpRewritePattern<BitCastOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  mlir::LogicalResult matchAndRewrite(BitCastOp Op,
+                                      mlir::PatternRewriter &Rewriter) const
+    override {
+    auto Member = unionMemberOfType(Op.getValue().getType(), Op.getType());
+    if (not Member or Member->Type != Op.getType())
+      return mlir::failure();
+    Rewriter.replaceOpWithNewOp<DirectAccessOp>(Op, Op.getValue(), Member->Index);
+    return mlir::success();
+  }
+};
+
+/// A value assigned to a union that has a member of its type, printed as
+/// `p->x38 = bit_cast(union_839969, 0ULL)`, is assigned to that member:
+/// `p->x38.member_0 = 0ULL`, when the assignment is a statement of its own
+struct UnionAssignBitCastPattern : mlir::OpRewritePattern<AssignOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  mlir::LogicalResult matchAndRewrite(AssignOp Op,
+                                      mlir::PatternRewriter &Rewriter) const
+    override {
+    auto Cast = Op.getRhs().getDefiningOp<BitCastOp>();
+    if (not Cast or not Cast->hasOneUse())
+      return mlir::failure();
+    for (mlir::Operation *User : Op->getUsers())
+      if (not mlir::isa<YieldOp>(User)
+          or not mlir::isa<ExpressionStatementOp>(User->getParentOp()))
+        return mlir::failure();
+    mlir::Value Value = Cast.getValue();
+    auto Member = unionMemberOfType(Op.getLhs().getType(), Value.getType());
+    if (not Member or Member->Type != Value.getType())
+      return mlir::failure();
+    auto Access = Rewriter.create<DirectAccessOp>(Op.getLoc(),
+                                                  Op.getLhs(),
+                                                  Member->Index);
+    Rewriter.replaceOpWithNewOp<AssignOp>(Op, Value.getType(), Access, Value);
+    Rewriter.eraseOp(Cast);
+    return mlir::success();
+  }
+};
+
 /// `x & -N` becomes `x & ~(N - 1)`, the same bits: a mask clearing bits
 /// printed as `& -33555457U` beside the hexadecimal masks that set them, where
 /// `& ~0x2000400U` names the bits it clears
@@ -247,7 +348,10 @@ struct ExpressionPostProcessingPass
     expression_post_processing::populateWithGenerated(Set);
     Set.add<expression_post_processing::AddNegatedImmediatePattern,
             expression_post_processing::AndNegatedImmediatePattern,
-            expression_post_processing::PtrAddNegatedImmediatePattern>(Context);
+            expression_post_processing::PtrAddNegatedImmediatePattern,
+            expression_post_processing::FloatLoadBitCastPattern,
+            expression_post_processing::UnionReadBitCastPattern,
+            expression_post_processing::UnionAssignBitCastPattern>(Context);
     {
       using namespace expression_post_processing;
       Set.add<TestSubtractionPattern,

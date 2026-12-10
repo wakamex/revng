@@ -161,6 +161,7 @@ clift/expression-rewrites/de-morgan-disjunction.mlir
 clift/expression-rewrites/enum-comparison.mlir
 clift/expression-rewrites/direct-access.mlir
 clift/expression-rewrites/enum-immediate.mlir
+clift/expression-rewrites/float-load-bitcast.mlir
 clift/expression-rewrites/indirect-access.mlir
 clift/expression-rewrites/indirection.mlir
 clift/expression-rewrites/negative-immediate-operands.mlir
@@ -175,6 +176,7 @@ clift/expression-rewrites/pointer-arithmetic-add-mul-imm.mlir
 clift/expression-rewrites/read-type-punned.mlir
 clift/expression-rewrites/ternary-inversion.mlir
 clift/expression-rewrites/unary-cast-elimination.mlir
+clift/expression-rewrites/union-member-bitcast.mlir
 clift/expression-rewrites/xor-all-ones.mlir
 clift/expressions/addressof-immediate.mlir
 clift/expressions/addressof-indirection.mlir
@@ -507,6 +509,7 @@ detect-abi/division-callee-keeps-frame-pointer.S
 detect-abi/dynamic-function-stub-prototype.S
 detect-abi/import-double-argument.S
 detect-abi/indirect-call-site-prototype.S
+detect-abi/indirect-call-stack-arguments.S
 detect-abi/indirect-call-vector-scratch.S
 detect-abi/loop-computed-return.S
 detect-abi/overlapping-indirect-branch.S
