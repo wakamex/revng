@@ -25,7 +25,10 @@ Annotation::serializeToMetadata(llvm::LLVMContext &Context) const {
     return QMD.tuple(Entries);
   };
 
-  return *QMD.tuple({ QMD.get(Escapes), ToTuple(Reads), ToTuple(Writes) });
+  return *QMD.tuple({ QMD.get(Escapes),
+                      ToTuple(Reads),
+                      ToTuple(Writes),
+                      ToTuple(WritesOnReturn) });
 }
 
 void Annotation::serialize(llvm::User &ToAnnotate) {
@@ -55,6 +58,10 @@ Annotation Annotation::deserializeFromMetadata(llvm::LLVMContext &Context,
   Result.Escapes = QMD.extract<bool>(&MD, 0);
   Result.Reads = FromTuple(*QMD.extract<MDTuple *>(&MD, 1));
   Result.Writes = FromTuple(*QMD.extract<MDTuple *>(&MD, 2));
+  if (MD.getNumOperands() > 3)
+    Result.WritesOnReturn = FromTuple(*QMD.extract<MDTuple *>(&MD, 3));
+  else
+    Result.WritesOnReturn = Result.Writes;
 
   return Result;
 }

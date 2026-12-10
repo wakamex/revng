@@ -93,10 +93,16 @@ struct GlobalAUAResults {
   /// The value of the map is the number of accesses it is expanded to
   std::map<MemoryAccess, unsigned> Accesses;
   std::set<EscapedArgument> EscapedArguments;
+  /// The accesses made on the way to the helper's return, not only while it
+  /// raises a guest exception
+  std::set<MemoryAccess> OnReturn;
 
-  void registerAccess(const MemoryAccess &Access) {
-    if (Access.start().collect<ArgumentValue>().size() > 0)
+  void registerAccess(const MemoryAccess &Access, bool RaisingException) {
+    if (Access.start().collect<ArgumentValue>().size() > 0) {
       Accesses.insert({ Access, 0 });
+      if (not RaisingException)
+        OnReturn.insert(Access);
+    }
   }
 };
 
@@ -105,6 +111,7 @@ struct CPUStateUsage {
 
   Annotation::OffsetAndSizeSet Reads;
   Annotation::OffsetAndSizeSet Writes;
+  Annotation::OffsetAndSizeSet WritesOnReturn;
   bool Escapes = false;
 
 public:

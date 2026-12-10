@@ -99,6 +99,10 @@ static void convertToCSVAnnotation(VariableManager &Variables,
   LoggerIndent Indent(Log);
   setMetadata(Variables, F, "revng.csvaccess.offsets.load", Annotation.Reads);
   setMetadata(Variables, F, "revng.csvaccess.offsets.store", Annotation.Writes);
+  setMetadata(Variables,
+              F,
+              "revng.csvaccess.offsets.store.on-return",
+              Annotation.WritesOnReturn);
 }
 
 class AccessFixer {

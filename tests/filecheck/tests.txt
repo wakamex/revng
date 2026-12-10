@@ -503,6 +503,7 @@ data-layout/this-classes.S
 detect-abi/call-ends-function.S
 detect-abi/compared-call-argument.S
 detect-abi/direct-tail-call-returns.S
+detect-abi/division-callee-keeps-frame-pointer.S
 detect-abi/dynamic-function-stub-prototype.S
 detect-abi/import-double-argument.S
 detect-abi/indirect-call-site-prototype.S
@@ -638,6 +639,7 @@ llvm-passes/type-shrinking-order.ll
 llvm-passes/type-shrinking-ranges.ll
 llvm-passes/type-shrinking-widths.ll
 llvm-passes/type-shrinking.ll
+model/chained-dynamic-stack-allocations.S
 model/clift-shared-types.S
 model/drop-types/ArrayPropagation.yml
 model/drop-types/DropStructField.yml

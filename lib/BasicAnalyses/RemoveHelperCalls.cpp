@@ -1,5 +1,5 @@
 /// Remove calls to helpers in a function and replaces them with stores of an
-/// opaque value onto the CSVs clobbered by the helper.
+/// opaque value onto the CSVs the helper writes on the way to its return.
 
 //
 // This file is distributed under the MIT License. See LICENSE.md for details.
@@ -59,7 +59,8 @@ RemoveHelperCallsPass::run(llvm::Function &F,
     // originally clobbered.
     CallInst *NewHelper = Builder.CreateCall(OriginalHelperMarker);
 
-    for (auto *CSV : getCSVUsedByHelperCall(I).Written)
+    // What raising a guest exception writes never reaches the next instruction
+    for (auto *CSV : getCSVUsedByHelperCall(I).WrittenOnReturn)
       Clobberer.clobber(Builder, CSV);
 
     // Restore stack pointer back.

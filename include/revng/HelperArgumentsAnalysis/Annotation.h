@@ -33,6 +33,10 @@ public:
   bool Escapes = false;
   OffsetAndSizeSet Reads;
   OffsetAndSizeSet Writes;
+  /// The writes made on the way to the helper's return. The others are made
+  /// only while raising a guest exception, which leaves for the guest's
+  /// exception handler: they reach the PC, but not the next instruction
+  OffsetAndSizeSet WritesOnReturn;
 
 public:
   ~Annotation() {}

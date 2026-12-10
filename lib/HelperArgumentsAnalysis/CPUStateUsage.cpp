@@ -358,8 +358,11 @@ void CPUStateUsageAnalysis::analyze(llvm::Function &Function) {
         MemoryAccessOffsets[&Access.location()].insert({ Offset, Size });
 
       if (IsWrite) {
+        bool OnReturn = HelperResult.RawAUAResults.OnReturn.contains(Access);
         for (uint64_t Offset : *MaybeOffsets) {
           HelperResult.Writes.insert({ Offset, Size });
+          if (OnReturn)
+            HelperResult.WritesOnReturn.insert({ Offset, Size });
         }
       } else {
         for (uint64_t Offset : *MaybeOffsets) {
@@ -399,7 +402,7 @@ CPUStateUsageAnalysis::collectGlobalAUAResults(const llvm::Function &Function) {
   // sure at the next iteration.
 
   for (auto &Entry : FunctionResults.localAccesses())
-    Result.registerAccess(Entry);
+    Result.registerAccess(Entry, false);
 
   Result.EscapedArguments = FunctionResults.localEscapedArguments();
 
@@ -408,12 +411,25 @@ CPUStateUsageAnalysis::collectGlobalAUAResults(const llvm::Function &Function) {
   struct QueueEntry {
     aua::Call Call;
     llvm::DenseSet<const aua::Function *> FunctionsInStack;
+    /// Whether the call is made while raising a guest exception
+    bool RaisingException = false;
   };
   SmallVector<QueueEntry, 2> Queue;
 
+  // A call that does not return, as to raise_exception, raises a guest
+  // exception, and so does the delivery of the exception, which
+  // `cpu-loop-exit` makes of each call to cpu_loop_exit, removing their
+  // noreturn attributes on its way
+  auto RaisesException = [](const llvm::CallInst &Call) {
+    const llvm::Function *Callee = getCalledFunction(&Call);
+    return Callee->doesNotReturn() or Call.doesNotReturn()
+           or Callee->getName().starts_with("cpu_loop_exit")
+           or Callee->getName() == "invoke_handle_exception";
+  };
+
   // Initialize queue
   for (const aua::Call &Call : FunctionResults.calls())
-    Queue.push_back({ Call, {} });
+    Queue.push_back({ Call, {}, RaisesException(Call.callInstruction()) });
 
   // TODO: In this loop, we analyze many many times the same function with the
   //       same context.
@@ -422,7 +438,9 @@ CPUStateUsageAnalysis::collectGlobalAUAResults(const llvm::Function &Function) {
   //       analysis results.
   while (not Queue.empty()) {
     ++Iterations;
-    const auto &[Current, FunctionsInStack] = Queue.pop_back_val();
+    const auto &[Current,
+                 FunctionsInStack,
+                 RaisingException] = Queue.pop_back_val();
     auto &Callee = Current.callee();
     auto &ActualArguments = Current.actualArguments();
     auto SimplifiedActualArguments = ActualArguments;
@@ -490,7 +508,7 @@ CPUStateUsageAnalysis::collectGlobalAUAResults(const llvm::Function &Function) {
                 "Registering access " << Access.toString() << " as "
                                       << AdjustedAccess.toString() << " at "
                                       << getName(Access.location()));
-      Result.registerAccess(AdjustedAccess);
+      Result.registerAccess(AdjustedAccess, RaisingException);
     }
 
     // Enqueue calls replacing arguments
@@ -508,7 +526,11 @@ CPUStateUsageAnalysis::collectGlobalAUAResults(const llvm::Function &Function) {
       if (not VisitedCalls.contains(AdjustedCall)) {
         revng_log(Log,
                   "Adding call " << getName(&AdjustedCall.callInstruction()));
-        Queue.push_back({ std::move(AdjustedCall), NewFunctionsInStack });
+        bool Raising = RaisingException
+                       or RaisesException(AdjustedCall.callInstruction());
+        Queue.push_back({ std::move(AdjustedCall),
+                          NewFunctionsInStack,
+                          Raising });
       }
     }
   }
@@ -521,7 +543,8 @@ CPUStateUsageAnalysis::collectGlobalAUAResults(const llvm::Function &Function) {
 void CPUStateUsageAnalysis::annotate(llvm::Module &M) const {
   // Annotate functions
   for (auto &&[Function, Usage] : HelperCPUStateUsage)
-    Annotation(Usage.Escapes, Usage.Reads, Usage.Writes).serialize(*Function);
+    Annotation(Usage.Escapes, Usage.Reads, Usage.Writes, Usage.WritesOnReturn)
+      .serialize(*Function);
 
   // Collect instruction annotations
   std::map<llvm::Instruction *, Annotation> InstructionAnnotations;

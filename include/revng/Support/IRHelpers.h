@@ -954,11 +954,16 @@ public:
   void sortByName() {
     std::sort(Read.begin(), Read.end(), CompareByName);
     std::sort(Written.begin(), Written.end(), CompareByName);
+    std::sort(WrittenOnReturn.begin(), WrittenOnReturn.end(), CompareByName);
   }
 
 public:
   std::vector<llvm::GlobalVariable *> Read;
   std::vector<llvm::GlobalVariable *> Written;
+  /// The registers written on the way to the helper's return: Written leaves
+  /// out only what raising a guest exception writes, which never reaches the
+  /// next instruction
+  std::vector<llvm::GlobalVariable *> WrittenOnReturn;
 };
 
 template<typename V>

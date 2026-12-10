@@ -316,6 +316,12 @@ tryGetCSVUsedByHelperCall(const llvm::Instruction *Call) {
   CSVsUsage Result;
   Result.Read = extractCSVs(Callee, LoadMDKind);
   Result.Written = extractCSVs(Callee, StoreMDKind);
+  const auto OnReturnMDKind = M->getMDKindID("revng.csvaccess.offsets.store"
+                                             ".on-return");
+  if (Callee->getMetadata(OnReturnMDKind) != nullptr)
+    Result.WrittenOnReturn = extractCSVs(Callee, OnReturnMDKind);
+  else
+    Result.WrittenOnReturn = Result.Written;
   return Result;
 }
 
