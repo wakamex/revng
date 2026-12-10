@@ -6,8 +6,10 @@
 #include <string>
 
 #include "llvm/IR/Constants.h"
+#include "llvm/IR/InstIterator.h"
 #include "llvm/Support/Progress.h"
 
+#include "revng/Model/ABI/Definition.h"
 #include "revng/ABI/FunctionType/Layout.h"
 #include "revng/Model/FunctionTags.h"
 #include "revng/Model/IRHelpers.h"
@@ -177,6 +179,7 @@ private:
 
 private:
   void collectStackBounds(Function &F);
+  void recordStoredStackArguments(llvm::CallInst &Call, uint64_t StackSize);
   void electStackArgumentsSize(RawFunctionDefinition &Prototype,
                                const UpperBoundCollector &Bound) const;
   void electFunctionStackFrameSize(FunctionStackInfo &FSI);
@@ -207,9 +210,6 @@ void DetectStackSize::collectStackBounds(Function &F) {
 
   revng_log(Log, "NeedsStackFrame: " << NeedsStackFrame);
   revng_log(Log, "NeedsStackArguments: " << NeedsStackArguments);
-
-  if (not NeedsStackFrame and not NeedsStackArguments)
-    return;
 
   FunctionStackInfo FSI(ModelFunction);
 
@@ -249,6 +249,10 @@ void DetectStackSize::collectStackBounds(Function &F) {
             const auto &Proto = *getCallSitePrototype(*Binary.get(),
                                                       Associated);
             NewCallSite.CallType = Proto.key();
+
+            if (NewCallSite.StackSize
+                and Associated->getCalledFunction() == nullptr)
+              recordStoredStackArguments(*Associated, *NewCallSite.StackSize);
           }
         }
       }
@@ -290,6 +294,77 @@ void DetectStackSize::collectStackBounds(Function &F) {
 }
 
 using DSSI = DetectStackSize;
+
+/// An indirect call's prototype is built at its call site by detect-abi, which
+/// knows its register arguments but not, before stack sizes are known, its
+/// stack ones, so the C dropped them and left the caller's stores as dead
+/// writes to its frame. Its stack arguments are what the caller stores, before
+/// the call and since the previous one, to consecutive slots from the first one
+/// a stack argument takes, past the 32 bytes of home space under Microsoft's
+/// x64 ABI, and never reads; they are recorded as a callee would see them, from
+/// its entry stack pointer, past the return address
+void DSSI::recordStoredStackArguments(llvm::CallInst &Call,
+                                      uint64_t StackSize) {
+  using namespace llvm;
+  auto *Prototype = dyn_cast<RawFunctionDefinition>(
+    getCallSitePrototype(*Binary.get(), &Call));
+  if (Prototype == nullptr or not Prototype->StackArgumentsType().isEmpty())
+    return;
+
+  const uint64_t SlotSize = 8;
+  uint64_t First = abi::Definition::get(Binary->DefaultABI())
+                     .UnusedStackArgumentBytes();
+
+  auto StackOffsetOf = [](Value *Pointer) -> std::optional<int64_t> {
+    auto *Marker = dyn_cast<CallInst>(skipCasts(Pointer));
+    if (Marker == nullptr or Marker->getCalledFunction() == nullptr
+        or not FunctionTags::StackOffsetMarker.isTagOf(Marker
+                                                         ->getCalledFunction()))
+      return std::nullopt;
+    if (auto *Low = dyn_cast<ConstantInt>(Marker->getArgOperand(1)))
+      return Low->getSExtValue();
+    return std::nullopt;
+  };
+
+  // A caller does not read back what it stores for a call: a slot it reads
+  // anywhere holds one of its locals
+  std::set<int64_t> Read;
+  for (Instruction &I : instructions(*Call.getFunction()))
+    if (auto *Load = dyn_cast<LoadInst>(&I))
+      if (auto Offset = StackOffsetOf(Load->getPointerOperand()))
+        Read.insert(*Offset);
+
+  // The slots stored to, as offsets from the stack pointer at the call
+  std::set<uint64_t> Stored;
+  for (Instruction *I = Call.getPrevNode(); I != nullptr; I = I->getPrevNode()) {
+    if (getCallToIsolatedFunction(I) != nullptr)
+      break;
+    auto *Store = dyn_cast<StoreInst>(I);
+    if (Store == nullptr)
+      continue;
+    auto Low = StackOffsetOf(Store->getPointerOperand());
+    if (not Low or Read.contains(*Low))
+      continue;
+    // The stack size at a call site includes what the call pushes
+    int64_t Offset = *Low + static_cast<int64_t>(StackSize)
+                     - static_cast<int64_t>(CallInstructionPushSize);
+    if (Offset >= 0 and Offset % SlotSize == 0)
+      Stored.insert(Offset);
+  }
+
+  uint64_t End = First;
+  while (Stored.contains(End))
+    End += SlotSize;
+  if (End == First)
+    return;
+
+  revng_log(Log,
+            "Indirect call " << getName(&Call) << " stores stack arguments up "
+                             << "to " << End);
+  APInt Bound(64, End + CallInstructionPushSize);
+  FunctionTypeStackArguments[Prototype].record(Bound);
+}
+
 void DSSI::electStackArgumentsSize(RawFunctionDefinition &Prototype,
                                    const UpperBoundCollector &Bound) const {
   revng_assert(Prototype.StackArgumentsType().isEmpty());
