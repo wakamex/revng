@@ -1840,7 +1840,10 @@ void SegregateFunctionStack::lowerDynamicAllocations(Value *StackPointer) {
                                               ->getDataLayout())
                          .countMinTrailingZeros()
                        >= 4) {
+        // The space it allocates is addressed, and allocated from, as the
+        // stack pointer is
         Visited.insert(I);
+        Worklist.push_back(I);
         Allocations.push_back(cast<BinaryOperator>(I));
       }
     }
@@ -1870,6 +1873,20 @@ void SegregateFunctionStack::lowerDynamicAllocations(Value *StackPointer) {
             and Constant->getZExtValue() < (1 << 16))
           Offsets.emplace_back(U, Offset + Constant->getZExtValue());
       }
+    }
+
+    // MSVC calls its stack probe, __chkstk, with the size in rax right before
+    // moving the stack pointer. The probe's prototype has no argument, so the
+    // C called it with whatever rax held; alloca probes the stack itself
+    for (Instruction *I = Allocation->getPrevNode(); I != nullptr;
+         I = I->getPrevNode()) {
+      auto *Call = dyn_cast<CallInst>(I);
+      if (Call != nullptr and Call->getCalledFunction() != nullptr
+          and Call->arg_empty() and Call->use_empty()
+          and llvmToModelFunction(SSA.Binary, *Call->getCalledFunction()))
+        eraseFromParent(Call);
+      if (Call != nullptr or I->mayReadOrWriteMemory())
+        break;
     }
 
     revng::IRBuilder B(Allocation);
