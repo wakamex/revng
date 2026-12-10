@@ -8,6 +8,8 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/Analysis/ValueTracking.h"
+#include "llvm/Support/KnownBits.h"
 #include "llvm/IR/DerivedTypes.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/Instructions.h"
@@ -1100,6 +1102,7 @@ private:
   void lowerCallSites();
   void redirectMemoryAccesses();
   void adjustStackFrame();
+  void lowerDynamicAllocations(Value *StackPointer);
   StackAccessRedirector handleCallSite(llvm::CallInst *SSACSCall,
                                        const CallSite &CallSite);
 
@@ -1803,6 +1806,80 @@ void SegregateFunctionStack::adjustStackFrame() {
 
   // Cleanup revng_undefined_local_sp
   eraseFromParent(InitLocalSPCall);
+
+  lowerDynamicAllocations(SP0);
+}
+
+/// MSVC's _alloca moves the stack pointer down by a multiple of 16 known only
+/// at run time and addresses the new space from the moved stack pointer, which
+/// left those addresses below the frame, where nothing is allocated. Each such
+/// move becomes a call to revng_alloca. The code also addresses, from the moved
+/// stack pointer, the outgoing argument area it moved past: the allocation
+/// covers the farthest constant offset it uses
+void SegregateFunctionStack::lowerDynamicAllocations(Value *StackPointer) {
+  using namespace llvm::PatternMatch;
+
+  // The values that are the stack pointer at a constant offset, and the
+  // subtractions of a size that is not one from them
+  SmallVector<Value *, 16> Worklist{ StackPointer };
+  SmallPtrSet<Value *, 16> Visited{ StackPointer };
+  SmallVector<BinaryOperator *, 2> Allocations;
+  while (not Worklist.empty()) {
+    Value *V = Worklist.pop_back_val();
+    for (User *U : V->users()) {
+      auto *I = dyn_cast<Instruction>(U);
+      if (I == nullptr or Visited.contains(I))
+        continue;
+      Value *Size = nullptr;
+      if (isa<PHINode>(I) or match(I, m_c_Add(m_Specific(V), m_ConstantInt()))
+          or match(I, m_Sub(m_Specific(V), m_ConstantInt()))) {
+        Visited.insert(I);
+        Worklist.push_back(I);
+      } else if (match(I, m_Sub(m_Specific(V), m_Value(Size)))
+                 and computeKnownBits(Size, NewFunction->getParent()
+                                              ->getDataLayout())
+                         .countMinTrailingZeros()
+                       >= 4) {
+        Visited.insert(I);
+        Allocations.push_back(cast<BinaryOperator>(I));
+      }
+    }
+  }
+  if (Allocations.empty())
+    return;
+
+  Module *M = NewFunction->getParent();
+  Type *IntPtr = StackPointer->getType();
+  auto *Type = FunctionType::get(IntPtr, { IntPtr }, false);
+  Function *Allocate = DynamicStackAllocation.getOrCreate(*M, Type).function();
+  Allocate->addFnAttr(Attribute::NoUnwind);
+  Allocate->addFnAttr(Attribute::WillReturn);
+  Allocate->setOnlyAccessesInaccessibleMemory();
+
+  for (BinaryOperator *Allocation : Allocations) {
+    // The farthest constant offset from the moved stack pointer
+    uint64_t Farthest = 0;
+    SmallVector<std::pair<Value *, uint64_t>, 8> Offsets{ { Allocation, 0 } };
+    while (not Offsets.empty()) {
+      auto [V, Offset] = Offsets.pop_back_val();
+      Farthest = std::max(Farthest, Offset);
+      for (User *U : V->users()) {
+        const APInt *Constant = nullptr;
+        if (match(U, m_c_Add(m_Specific(V), m_APInt(Constant)))
+            and not Constant->isNegative()
+            and Constant->getZExtValue() < (1 << 16))
+          Offsets.emplace_back(U, Offset + Constant->getZExtValue());
+      }
+    }
+
+    revng::IRBuilder B(Allocation);
+    uint64_t Extra = alignTo(Farthest + 16, 16);
+    Value *Size = B.CreateAdd(Allocation->getOperand(1),
+                              ConstantInt::get(IntPtr, Extra));
+    Value *Space = B.CreateCall(Allocate, { Size });
+    Allocation->replaceAllUsesWith(Space);
+    eraseFromParent(Allocation);
+  }
 }
 
 llvm::Value *

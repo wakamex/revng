@@ -176,6 +176,15 @@ extern void const *undef_value(size_t size);
 #define undef(T) (*(__typeof__(T) *) undef_value(sizeof(T)))
 
 //
+// Stack allocations sized at run time
+//
+
+// The address, as an integer of the stack pointer's size, of `size` bytes on
+// the calling function's stack. Only a macro can allocate there, so helpers.h
+// does not declare it
+#define revng_alloca(size) ((__typeof__(size)) __builtin_alloca(size))
+
+//
 // Break and continue
 //
 

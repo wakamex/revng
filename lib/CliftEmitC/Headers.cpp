@@ -272,6 +272,10 @@ public:
         if (EmittedFunctions.contains(Function.getHandle()))
           return;
 
+        // primitive-types.h defines revng_alloca as a macro
+        if (Function.getName() == "revng_alloca")
+          return;
+
         if (pipeline::locationFromString(revng::ranks::HelperFunction,
                                          Function.getHandle())) {
           if (not CommentEmitted) {
