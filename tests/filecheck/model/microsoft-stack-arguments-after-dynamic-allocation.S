@@ -15,8 +15,7 @@
 # RUN: sed 's/<[^>]*>//g' %t.c.ptml | FileCheck %s
 #
 # CHECK-NOT: Ignoring stack arguments for this call site
-# CHECK: [[ARG:var_[0-9]+]].member_0 = 5ULL
-# CHECK: function_0x{{[0-9a-f]+}}_Code_x86_64(1ULL, 2ULL, 3ULL, 4ULL, [[ARG]])
+# CHECK: function_0x{{[0-9a-f]+}}_Code_x86_64(1ULL, 2ULL, 3ULL, 4ULL, 5ULL)
 
     .intel_syntax noprefix
     .text

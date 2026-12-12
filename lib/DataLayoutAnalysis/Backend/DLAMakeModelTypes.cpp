@@ -118,8 +118,7 @@ public:
   /// LayoutTypeSystem itself.
   NodeToUpcastableTypeMap(const dla::LayoutTypeSystem &TS) :
     NodeIDEquivalenceClasses{ TS.getEqClasses() },
-    UpcastableTypes{ TS.getEqClasses().getNumClasses() },
-    Alternatives{ TS.getEqClasses().getNumClasses() } {}
+    UpcastableTypes{ TS.getEqClasses().getNumClasses() } {}
 
   UpcastableType &operator[](const LayoutTypeSystemNode *Node) {
     std::optional<unsigned> MaybeTypeIndex = NodeIDEquivalenceClasses
@@ -138,36 +137,24 @@ public:
     return UpcastableTypes[MaybeTypeIndex.value()];
   }
 
-  // Keep base definitions separate while their fields are being populated.
-  // Consumers see a union containing the base type and the pointer alternative.
-  // A float has no pointer alternative.
-  const UpcastableType &withAlternatives(const LayoutTypeSystemNode *Node,
-                                        TupleTree<model::Binary> &Model) {
+  /// The type of \p Node with its evidence of holding a pointer whose pointee
+  /// DLA could not lay out: a generic primitive of pointer size becomes the
+  /// PointerOrNumber primitive of that size, the type between Generic and
+  /// Pointer that a later analysis may refine; any other type stays as it is.
+  /// A union of the type and a pointer made every read, write and constant
+  /// store of the value a reinterpretation: on Warcraft III 3.0.1 it was in
+  /// 29.6% of the bit_casts.
+  const UpcastableType &withPointerEvidence(const LayoutTypeSystemNode *Node,
+                                            TupleTree<model::Binary> &Model) {
     const UpcastableType &Base = at(Node);
     uint64_t PointerSize = model::Architecture::getPointerSize(Model->Architecture());
     if (not Node->HasUnknownPointee or isPointerNode(Node)
-        or Node->Size < PointerSize or hasPointerFieldAtStart(Node, PointerSize)
-        or Base->isFloatPrimitive())
+        or Node->Size != PointerSize or not Base->isGenericPrimitive())
       return Base;
-    // The alternative of a primitive, such as a generic 64-bit value, is the
-    // same union wherever it appears, so it is defined once. Any other base
-    // involves a definition of this equivalence class of nodes, and so does
-    // its alternative.
-    UpcastableType *Slot = nullptr;
-    if (Base->isPrimitive()) {
-      Slot = &SharedAlternatives[toString(Base)];
-    } else {
-      unsigned Index = *NodeIDEquivalenceClasses.getEqClassID(Node->ID);
-      Slot = &Alternatives[Index];
-    }
-    UpcastableType &Result = *Slot;
-    if (Result.isEmpty()) {
-      auto &&[Union, Type] = Model->makeUnionDefinition();
-      Union.addField(Base.copy());
-      Union.addField(model::PointerType::make(model::PrimitiveType::makeVoid(),
-                                             Model->Architecture()));
-      Result = std::move(Type);
-    }
+    UpcastableType &Result = PointerOrNumber[PointerSize];
+    if (Result.isEmpty())
+      Result = model::PrimitiveType::make(model::PrimitiveKind::PointerOrNumber,
+                                          PointerSize);
     return Result;
   }
 
@@ -176,8 +163,7 @@ public:
 private:
   const dla::VectEqClasses &NodeIDEquivalenceClasses;
   std::vector<UpcastableType> UpcastableTypes;
-  std::vector<UpcastableType> Alternatives;
-  std::map<std::string, UpcastableType> SharedAlternatives;
+  std::map<uint64_t, UpcastableType> PointerOrNumber;
 };
 
 static bool representsTypeDefinition(const LayoutTypeSystemNode *Node) {
@@ -239,7 +225,7 @@ getOrCreateUpcastableScalarType(const LTSN *ScalarNode,
 
   UpcastableType &Result = NodesToTypes[ScalarNode];
   if (not Result.isEmpty())
-    rc_return NodesToTypes.withAlternatives(ScalarNode, Model);
+    rc_return NodesToTypes.withPointerEvidence(ScalarNode, Model);
 
   revng_assert(not representsTypeDefinition(ScalarNode));
 
@@ -274,7 +260,7 @@ getOrCreateUpcastableScalarType(const LTSN *ScalarNode,
   revng_assert(not Result.isEmpty());
   revng_assert(not NodesToTypes[ScalarNode].isEmpty());
 
-  rc_return NodesToTypes.withAlternatives(ScalarNode, Model);
+  rc_return NodesToTypes.withPointerEvidence(ScalarNode, Model);
 }
 
 static RecursiveCoroutine<UpcastableType>
@@ -601,7 +587,7 @@ TypeMapT dla::makeModelTypes(const LayoutTypeSystem &TS,
   }
 
   for (const LTSN *Node : llvm::nodes(&TS))
-    NodesToTypes[Node] = NodesToTypes.withAlternatives(Node, Model).copy();
+    NodesToTypes[Node] = NodesToTypes.withPointerEvidence(Node, Model).copy();
 
   logExit(TS, Model);
 

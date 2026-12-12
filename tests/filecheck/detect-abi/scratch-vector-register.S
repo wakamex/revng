@@ -19,7 +19,7 @@
 # CHECK-NOT: zmm0
 # CHECK: _ABI(SystemV_x86_64)
 # CHECK-NEXT: generic64_t function_0x{{[0-9a-f]+}}_Code_x86_64({{[a-z_0-9]+}} *argument_0) {
-# CHECK-NEXT: return argument_0->
+# CHECK-NEXT: return *argument_0;
 # CHECK-NOT: zmm0
 
 .text

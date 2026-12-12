@@ -12,7 +12,7 @@
 # RUN: %root/bin/revng ptml --plain %t.ptml | FileCheck %s
 #
 # CHECK: function_0x{{[0-9a-f]+}}_Code_x86_64(struct_{{[0-9]+}} *argument_0, generic64_t argument_1) {
-# CHECK: argument_0->offset_8.member_0)(
+# CHECK: ((cabifunction_{{[0-9]+}} *) argument_0->offset_8)(
 
 .text
 .globl entry

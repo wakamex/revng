@@ -17,7 +17,7 @@
 # CHECK-NEXT: return argument_0 + 1UL;
 # CHECK-NOT: _NORETURN
 # CHECK: generic64_t {{function_0x[0-9a-f]+_Code_x86_64}}({{.*}} *argument_0) {
-# CHECK-NEXT: generic64_t [[RESULT:var_[0-9]+]] = [[COMMON]](argument_0->{{[a-z_0-9]+}});
+# CHECK-NEXT: generic64_t [[RESULT:var_[0-9]+]] = [[COMMON]](*argument_0);
 # CHECK-NEXT: return [[RESULT]];
 
 .text

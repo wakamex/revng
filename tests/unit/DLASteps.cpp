@@ -3174,10 +3174,12 @@ BOOST_AUTO_TEST_CASE(PushDownPointersFollowsPointersItRedirected) {
   BOOST_CHECK(Below->successors().begin()->first == Low);
 }
 
-BOOST_AUTO_TEST_CASE(PointerAlternativesOfPrimitivesShareOneUnion) {
+BOOST_AUTO_TEST_CASE(PointerEvidenceOfPrimitivesIsPointerOrNumber) {
   // Two fields of 8 bytes, each used as a pointer to a layout that was
-  // pruned: each keeps a scalar and a pointer reading, and the union that
-  // holds them is one definition.
+  // pruned: each keeps its evidence of holding a pointer as the
+  // PointerOrNumber primitive, between Generic and Pointer, and no union is
+  // made of the scalar and a pointer, which would make every use of the field
+  // a reinterpretation.
   LayoutTypeSystem TS;
   auto *Root = createRoot(TS, 16);
   for (unsigned Offset : {0U, 8U}) {
@@ -3199,19 +3201,20 @@ BOOST_AUTO_TEST_CASE(PointerAlternativesOfPrimitivesShareOneUnion) {
   auto *Struct = llvm::dyn_cast_or_null<model::StructDefinition>(
       Types.at(Values[0])->tryGetAsDefinition());
   BOOST_REQUIRE(Struct);
-  std::set<const model::TypeDefinition *> Unions;
-  for (const auto &Field : Struct->Fields())
-    Unions.insert(Field.Type()->tryGetAsDefinition());
   BOOST_REQUIRE_EQUAL(Struct->Fields().size(), 2U);
-  BOOST_REQUIRE_EQUAL(Unions.size(), 1U);
-  BOOST_CHECK(llvm::isa_and_nonnull<model::UnionDefinition>(*Unions.begin()));
+  for (const auto &Field : Struct->Fields()) {
+    const auto *Primitive = llvm::dyn_cast<model::PrimitiveType>(Field.Type().get());
+    BOOST_REQUIRE(Primitive);
+    BOOST_CHECK(Primitive->PrimitiveKind() == model::PrimitiveKind::PointerOrNumber);
+    BOOST_CHECK_EQUAL(Primitive->Size(), 8U);
+  }
   unsigned UnionCount = 0;
   for (const auto &Definition : Model->TypeDefinitions())
     UnionCount += llvm::isa<model::UnionDefinition>(Definition.get());
-  BOOST_CHECK_EQUAL(UnionCount, 1U);
+  BOOST_CHECK_EQUAL(UnionCount, 0U);
 }
 
-BOOST_AUTO_TEST_CASE(PruningRetainsPointerAlternativeWithoutChangingLayout) {
+BOOST_AUTO_TEST_CASE(PruningRetainsPointerEvidenceWithoutChangingLayout) {
   for (bool FromModel : { false, true }) {
     LayoutTypeSystem TS;
     auto *Root = createRoot(TS, 16);
@@ -3250,28 +3253,24 @@ BOOST_AUTO_TEST_CASE(PruningRetainsPointerAlternativeWithoutChangingLayout) {
     bool Capacity = false;
     bool Allocation = false;
     for (const auto &Field : Struct->Fields()) {
+      BOOST_CHECK_EQUAL(*Field.Type()->size(), 8);
+      BOOST_CHECK(not llvm::isa_and_nonnull<model::UnionDefinition>(
+        Field.Type()->tryGetAsDefinition()));
       if (Field.Offset() == 0) {
         Capacity = llvm::isa<model::PrimitiveType>(Field.Type().get());
-        BOOST_CHECK_EQUAL(*Field.Type()->size(), 8);
       } else if (Field.Offset() == 8) {
-        auto *Union = llvm::dyn_cast<model::UnionDefinition>(
-          Field.Type()->tryGetAsDefinition());
-        BOOST_REQUIRE(Union);
-        bool Scalar = false;
-        for (const auto &Alternative : Union->Fields()) {
-          const auto *Type = Alternative.Type().get();
-          Scalar |= llvm::isa<model::PrimitiveType>(Type)
-                    or (FromModel and Type->tryGetAsDefinition());
-          if (auto *Pointer = llvm::dyn_cast<model::PointerType>(Type)) {
-            auto *Pointee = llvm::dyn_cast<model::PrimitiveType>(
-              Pointer->PointeeType().get());
-            BOOST_REQUIRE(Pointee);
-            BOOST_CHECK(Pointee->PrimitiveKind() == model::PrimitiveKind::Void);
-            BOOST_CHECK_EQUAL(Pointer->PointerSize(), 8);
-            Allocation = true;
-          }
-        }
-        BOOST_CHECK(Scalar);
+        // The evidence of a pointer to an unknown layout is kept in the
+        // field's type, without a union: PointerOrNumber when DLA typed it, the
+        // model's type when it came from the model
+        const auto *Primitive = llvm::dyn_cast<model::PrimitiveType>(
+          Field.Type().get());
+        Allocation = FromModel ?
+                       Primitive == nullptr
+                         or Primitive->PrimitiveKind()
+                              != model::PrimitiveKind::PointerOrNumber :
+                       Primitive != nullptr
+                         and Primitive->PrimitiveKind()
+                               == model::PrimitiveKind::PointerOrNumber;
       }
     }
     BOOST_CHECK(Capacity and Allocation);

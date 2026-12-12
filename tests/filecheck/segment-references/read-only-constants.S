@@ -21,7 +21,7 @@
 # CHECK-NEXT: var_0 * -2.5;
 # CHECK-NEXT: var_1 * INFINITY;
 # CHECK: 1000U + argument_0->offset_16;
-# CHECK-NEXT: = *((generic64_t *) &segment_0.rodata + 4UL);
+# CHECK-NEXT: = segment_0.rodata.offset_{{[0-9]+}};
 
     .intel_syntax noprefix
     .text
