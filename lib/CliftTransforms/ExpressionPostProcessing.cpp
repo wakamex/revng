@@ -133,19 +133,45 @@ struct UnionMember {
 
 /// The first member of the union \p Type whose type is \p Member, if \p Type
 /// is a union
+/// The size of an integer or pointer, types C converts between with a plain
+/// cast, or 0 for any other type
+static uint64_t castableSize(mlir::Type Type) {
+  if (auto Integer = clift::unwrapped_dyn_cast<IntegerType>(Type))
+    return Integer.getSize();
+  if (auto Pointer = clift::unwrapped_dyn_cast<PointerType>(Type))
+    return Pointer.getPointerSize();
+  return 0;
+}
+
+/// The member of a union of type \p Member or, when there is none, a member a
+/// plain C cast converts to and from \p Member: an integer or pointer of its
+/// size, of its kind if there is one, such as the pointer_or_number64_t of a
+/// union read as generic64_t
 static std::optional<UnionMember> unionMemberOfType(mlir::Type Type,
                                                     mlir::Type Member) {
   auto Union = mlir::dyn_cast<UnionType>(collapseTypedefs(Type));
   if (not Union)
     return std::nullopt;
-  for (auto [Index, Field] : llvm::enumerate(Union.getFields())) {
-    if (removeConst(Field.getType()) != removeConst(Member))
-      continue;
-    mlir::Type FieldType = Field.getType();
+  auto Found = [&](unsigned Index, mlir::Type FieldType) {
     if (isConst(Union))
       FieldType = addConst(FieldType);
     return UnionMember{ Index, FieldType };
-  }
+  };
+  for (auto [Index, Field] : llvm::enumerate(Union.getFields()))
+    if (removeConst(Field.getType()) == removeConst(Member))
+      return Found(Index, Field.getType());
+  uint64_t Size = castableSize(Member);
+  if (Size == 0)
+    return std::nullopt;
+  // An integer read prefers an integer member, a pointer read a pointer one
+  auto IsPointer = [](mlir::Type T) {
+    return clift::unwrapped_isa<PointerType>(T);
+  };
+  for (bool SameKind : { true, false })
+    for (auto [Index, Field] : llvm::enumerate(Union.getFields()))
+      if (castableSize(Field.getType()) == Size
+          and (not SameKind or IsPointer(Field.getType()) == IsPointer(Member)))
+        return Found(Index, Field.getType());
   return std::nullopt;
 }
 
@@ -158,9 +184,22 @@ struct UnionReadBitCastPattern : mlir::OpRewritePattern<BitCastOp> {
                                       mlir::PatternRewriter &Rewriter) const
     override {
     auto Member = unionMemberOfType(Op.getValue().getType(), Op.getType());
-    if (not Member or Member->Type != Op.getType())
+    if (not Member)
       return mlir::failure();
-    Rewriter.replaceOpWithNewOp<DirectAccessOp>(Op, Op.getValue(), Member->Index);
+    if (Member->Type == Op.getType()) {
+      Rewriter.replaceOpWithNewOp<DirectAccessOp>(Op,
+                                                  Op.getValue(),
+                                                  Member->Index);
+      return mlir::success();
+    }
+    if (removeConst(Member->Type) == removeConst(Op.getType()))
+      return mlir::failure();
+    // A member of another type of the same size: read it and cast it, which
+    // prints as a C cast
+    auto Access = Rewriter.create<DirectAccessOp>(Op.getLoc(),
+                                                  Op.getValue(),
+                                                  Member->Index);
+    Rewriter.replaceOpWithNewOp<BitCastOp>(Op, Op.getType(), Access);
     return mlir::success();
   }
 };
@@ -183,12 +222,16 @@ struct UnionAssignBitCastPattern : mlir::OpRewritePattern<AssignOp> {
         return mlir::failure();
     mlir::Value Value = Cast.getValue();
     auto Member = unionMemberOfType(Op.getLhs().getType(), Value.getType());
-    if (not Member or Member->Type != Value.getType())
+    if (not Member or isConst(Member->Type))
       return mlir::failure();
     auto Access = Rewriter.create<DirectAccessOp>(Op.getLoc(),
                                                   Op.getLhs(),
                                                   Member->Index);
-    Rewriter.replaceOpWithNewOp<AssignOp>(Op, Value.getType(), Access, Value);
+    // A member of another type of the same size is assigned the value cast to
+    // it, which prints as a C cast
+    if (Member->Type != Value.getType())
+      Value = Rewriter.create<BitCastOp>(Op.getLoc(), Member->Type, Value);
+    Rewriter.replaceOpWithNewOp<AssignOp>(Op, Member->Type, Access, Value);
     Rewriter.eraseOp(Cast);
     return mlir::success();
   }
