@@ -42,6 +42,7 @@ clift/backend/stack-frame-typedef.mlir
 clift/backend/stack-frame-with-comments.mlir
 clift/backend/string.mlir
 clift/backend/switch.mlir
+clift/backend/offset-access-macros.mlir
 clift/backend/ternary.mlir
 clift/backend/types.mlir
 clift/backend/while.mlir

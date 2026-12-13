@@ -238,3 +238,13 @@ extern void const *undef_value(size_t size);
      .dst)
 
 #endif // defined(__GNUC__)
+
+// Loads and stores at a constant byte offset from a pointer, which the
+// decompiler prints this way with -c-offset-access-macros: AT32(p, 0x40) is
+// `*(generic32_t *) ((generic8_t *) p + 0x40)`, and can be assigned to
+#define AT8(p, k) (*(generic8_t *) ((generic8_t *) (p) + (k)))
+#define AT16(p, k) (*(generic16_t *) ((generic8_t *) (p) + (k)))
+#define AT32(p, k) (*(generic32_t *) ((generic8_t *) (p) + (k)))
+#define AT64(p, k) (*(generic64_t *) ((generic8_t *) (p) + (k)))
+#define ATF32(p, k) (*(float32_t *) ((generic8_t *) (p) + (k)))
+#define ATF64(p, k) (*(float64_t *) ((generic8_t *) (p) + (k)))

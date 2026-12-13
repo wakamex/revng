@@ -17,7 +17,72 @@
 
 using namespace clift;
 
+/// A load or store at a constant byte offset from a pointer, which C spells
+/// `*(generic32_t *) ((generic8_t *) p + 0x40LL)`, prints as `AT32(p, 0x40)`, a
+/// macro of the runtime header expanding to that expression: the offset stays
+/// the one in the machine code, in a quarter of the text. The macro's name
+/// gives the width and kind of the value: AT8 to AT64 for generic integers,
+/// ATF32 and ATF64 for floats.
+static llvm::cl::opt<bool> OffsetAccessMacros("c-offset-access-macros",
+                                              llvm::cl::desc("Print loads and "
+                                                             "stores at a "
+                                                             "constant byte "
+                                                             "offset as "
+                                                             "AT32(p, 0x40)"),
+                                              llvm::cl::init(false));
+
 namespace {
+
+/// The parts of an access at a constant byte offset from a pointer
+struct OffsetAccess {
+  llvm::StringRef Macro;
+  mlir::Value Base;
+  llvm::APInt Offset;
+};
+
+/// `*(T *) ((generic8_t *) Base + Offset)`, or `*(T *) (Base + Offset)` for a
+/// `Base` that already points to bytes, with T a generic integer or a float
+static std::optional<OffsetAccess> matchOffsetAccess(IndirectionOp Op) {
+  auto Cast = Op.getPointer().getDefiningOp<CastOpInterface>();
+  if (not Cast)
+    return std::nullopt;
+  auto Pointer = unwrapped_dyn_cast<PointerType>(Cast.getType());
+  if (not Pointer)
+    return std::nullopt;
+  mlir::Type Pointee = unwrapTypedefs(Pointer.getPointeeType());
+  llvm::StringRef Macro;
+  if (auto Integer = mlir::dyn_cast<IntegerType>(Pointee);
+      Integer and Integer.getKind() == IntegerKind::Generic) {
+    static constexpr llvm::StringRef Names[] = { "AT8", "AT16", "", "AT32",
+                                                 "",    "",     "", "AT64" };
+    if (Integer.getSize() == 0 or Integer.getSize() > 8)
+      return std::nullopt;
+    Macro = Names[Integer.getSize() - 1];
+  } else if (auto Float = mlir::dyn_cast<FloatType>(Pointee)) {
+    Macro = Float.getSize() == 4 ? "ATF32" :
+            Float.getSize() == 8 ? "ATF64" :
+                                   "";
+  }
+  if (Macro.empty() or isConst(Pointer.getPointeeType()))
+    return std::nullopt;
+
+  auto Add = Cast.getValue().getDefiningOp<PtrAddOp>();
+  if (not Add)
+    return std::nullopt;
+  auto Immediate = Add.getOffset().getDefiningOp<ImmediateOp>();
+  if (not Immediate)
+    return std::nullopt;
+  auto Bytes = unwrapped_dyn_cast<PointerType>(Add.getPointer().getType());
+  auto Byte = Bytes ? unwrapped_dyn_cast<IntegerType>(Bytes.getPointeeType()) :
+                      IntegerType();
+  if (not Byte or Byte.getSize() != 1 or Byte.getKind() != IntegerKind::Generic)
+    return std::nullopt;
+
+  mlir::Value Base = Add.getPointer();
+  if (auto BaseCast = Base.getDefiningOp<CastOpInterface>())
+    Base = BaseCast.getValue();
+  return OffsetAccess{ Macro, Base, Immediate.getValue() };
+}
 
 static bool isVisibleStatement(mlir::Operation *Op) {
   return not mlir::isa<MakeLabelOp, RequireOp>(Op);
@@ -504,6 +569,27 @@ public:
     Tokens.emitOperator(CTE::Operator::RightBracket);
   }
 
+  RecursiveCoroutine<void> emitOffsetAccessExpression(mlir::Value V) {
+    auto Access = *matchOffsetAccess(V.getDefiningOp<IndirectionOp>());
+    Tokens.emitMacro(Access.Macro);
+    Tokens.emitOperator(CTE::Operator::LeftParenthesis);
+    CurrentPrecedence = OperatorPrecedence::Comma;
+    rc_recur emitExpression(Access.Base);
+    Tokens.emitPunctuator(CTE::Punctuator::Comma);
+    Tokens.emitSpace();
+    llvm::APInt Offset = Access.Offset;
+    if (Offset.isNegative()) {
+      Tokens.emitOperator(CTE::Operator::Minus);
+      Offset.negate();
+    }
+    Tokens.emitIntegerLiteral(Offset,
+                              CTE::IntegerSuffix{ .Unsigned = false,
+                                                  .MinimumType =
+                                                    CStandardType::Int },
+                              16);
+    Tokens.emitOperator(CTE::Operator::RightParenthesis);
+  }
+
   RecursiveCoroutine<void> emitCallExpression(mlir::Value V) {
     auto E = V.getDefiningOp<CallOp>();
 
@@ -859,6 +945,15 @@ public:
       return {
         .Precedence = OperatorPrecedence::UnaryPrefix,
         .Emit = &CliftToCEmitter::emitCastExpression,
+      };
+    }
+
+    if (auto Indirection = mlir::dyn_cast<IndirectionOp>(E.getOperation());
+        Indirection and OffsetAccessMacros
+        and matchOffsetAccess(Indirection)) {
+      return {
+        .Precedence = OperatorPrecedence::Primary,
+        .Emit = &CliftToCEmitter::emitOffsetAccessExpression,
       };
     }
 
