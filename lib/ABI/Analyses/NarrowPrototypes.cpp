@@ -4,16 +4,19 @@
 
 #include <map>
 #include <set>
+#include <string>
 
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/Analysis/AssumptionCache.h"
 #include "llvm/Analysis/DemandedBits.h"
+#include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/Dominators.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/PatternMatch.h"
+#include "llvm/Support/KnownBits.h"
 
 #include "revng/ABI/Analyses/NarrowPrototypes.h"
 #include "revng/Model/Binary.h"
@@ -49,9 +52,17 @@ using namespace llvm::PatternMatch;
 // the bits of a load that matter are what DemandedBits says the function uses
 // of it. A function whose address is used for anything but a direct call
 // keeps its return value, as does a prototype or a returned struct shared
-// with a function that does not qualify. A call through a function pointer
-// kept in data, such as a vtable's, is not seen: for a value this narrows,
-// the other bits are what the register held before, in the binary too.
+// with a function that does not qualify.
+//
+// A call through a pointer, such as a vtable's, has no callee to read, but its
+// caller shows the argument's width: setting only the low byte of an argument
+// register, as `mov r8b, 1` does, keeps the rest of whatever the register held,
+// which the C printed as `x & ~0xFFULL | 0x1ULL`; a compiler does that only for
+// an argument of at most 8 bits. A call-site prototype gets an 8-bit argument
+// where every call using it passes such a merge; when a function has the same
+// prototype, its call sites get a narrowed copy.
+// For a value this narrows, the other bits are what the register held before,
+// in the binary too.
 
 static Logger Log("narrow-prototypes");
 
@@ -123,14 +134,52 @@ struct ArgumentUse {
 
 /// Record what \p Caller uses of each direct call's return value, and of its
 /// own arguments
+/// Whether \p V sets only the low byte of a register: `(X & ~0xFF) | Y`, with
+/// Y known to fit in 8 bits
+bool mergesLowByte(Value *V, const DataLayout &DL) {
+  Value *Low = nullptr;
+  if (not match(V,
+                m_c_Or(m_c_And(m_Value(), m_SpecificInt(~uint64_t(0xFF))),
+                       m_Value(Low))))
+    return false;
+  return computeKnownBits(Low, DL).countMinLeadingZeros()
+         >= Low->getType()->getIntegerBitWidth() - 8;
+}
+
+/// For each call-site prototype, by its reference, which arguments every
+/// indirect call using it passes as a low-byte merge
+using IndirectMerges = std::map<std::string, std::vector<bool>>;
+
 void gather(Function &Caller,
             std::map<const Function *, Demand> &Demands,
-            std::map<MetaAddress, ArgumentUse> &Arguments) {
+            std::map<MetaAddress, ArgumentUse> &Arguments,
+            IndirectMerges &Merges) {
   if (Caller.isDeclaration())
     return;
   DominatorTree DT(Caller);
   AssumptionCache AC(Caller);
   DemandedBits DB(Caller, AC, DT);
+
+  const DataLayout &DL = Caller.getParent()->getDataLayout();
+  for (Instruction &I : instructions(Caller)) {
+    auto *Call = dyn_cast<CallInst>(&I);
+    if (not Call or Call->getCalledFunction() != nullptr
+        or not Call->hasMetadata(PrototypeMDName))
+      continue;
+    std::string Key = fromStringMetadata(Call, PrototypeMDName).str();
+    std::vector<bool> Here;
+    for (Value *Argument : Call->args())
+      Here.push_back(Argument->getType()->isIntegerTy(64)
+                     and mergesLowByte(Argument, DL));
+    auto [It, New] = Merges.try_emplace(Key, Here);
+    if (New)
+      continue;
+    if (It->second.size() != Here.size())
+      It->second.assign(It->second.size(), false);
+    else
+      for (unsigned Index = 0; Index < Here.size(); ++Index)
+        It->second[Index] = It->second[Index] and Here[Index];
+  }
 
   MetaAddress Self = getMetaAddressMetadata(&Caller, FunctionEntryMDName);
   if (Self.isValid()) {
@@ -267,11 +316,12 @@ llvm::Error NarrowPrototypes::run(Model &Model,
   // function reads of its arguments
   std::map<MetaAddress, Demand> ByEntry;
   std::map<MetaAddress, ArgumentUse> Arguments;
+  IndirectMerges Merges;
   for (const ObjectID *Object : Incoming[0]) {
     llvm::Module &M = Modules.getModule(*Object);
     std::map<const Function *, Demand> Demands;
     for (Function &F : M)
-      gather(F, Demands, Arguments);
+      gather(F, Demands, Arguments, Merges);
     for (auto &[F, D] : Demands) {
       MetaAddress Entry = getMetaAddressMetadata(F, FunctionEntryMDName);
       if (not Entry.isValid())
@@ -422,10 +472,44 @@ llvm::Error NarrowPrototypes::run(Model &Model,
     }
     revng_log(Log, "Narrowed the prototype of " << F.Entry().toString());
   }
+  // Call-site prototypes no function has, from what their callers pass
+  unsigned NarrowedCallSiteArguments = 0;
+  for (auto &[Key, Merged] : Merges) {
+    if (llvm::find(Merged, true) == Merged.end())
+      continue;
+    auto Reference = model::TypeDefinitionReference::fromString(&Binary, Key);
+    auto *CABI = llvm::dyn_cast_or_null<model::CABIFunctionDefinition>(
+      Reference.get());
+    if (not CABI or CABI->Arguments().size() != Merged.size())
+      continue;
+    bool Narrows = false;
+    for (const model::Argument &Argument : CABI->Arguments())
+      Narrows |= Merged[Argument.Index()] and IsWide(Argument.Type());
+    if (not Narrows)
+      continue;
+
+    // A prototype a function also has stays as it is for the function: the
+    // call sites get a narrowed copy
+    auto *Target = CABI;
+    if (Users.contains(CABI)) {
+      auto &&[Definition, Type] = Copy(*CABI);
+      Target = llvm::cast<model::CABIFunctionDefinition>(&Definition);
+      for (model::Function &F : Binary.Functions())
+        for (model::CallSitePrototype &Site : F.CallSitePrototypes())
+          if (Site.prototype() == CABI)
+            Site.Prototype() = Type.copy();
+    }
+    for (model::Argument &Argument : Target->Arguments())
+      if (Merged[Argument.Index()] and IsWide(Argument.Type()))
+        NarrowedCallSiteArguments += narrow(Argument.Type());
+  }
+
   revng_log(Log,
             "Narrowed " << NarrowedReturns << " return values and fields, "
                         << NarrowedArguments << " arguments, dropped "
-                        << Dropped << " unread trailing arguments");
+                        << Dropped << " unread trailing arguments, narrowed "
+                        << NarrowedCallSiteArguments
+                        << " arguments of call-site prototypes");
   return llvm::Error::success();
 }
 

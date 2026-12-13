@@ -495,6 +495,7 @@ clift/unique-fallthrough-branch-hoisting/hoist-then.mlir
 clifter/btree-search.S
 clifter/byte-written-register.S
 clifter/narrow-arguments.S
+clifter/narrow-indirect-call-arguments.S
 clifter/narrow-return-value.S
 clifter/repeated-load.S
 clifter/call-site-prototype-integer-sizes.S
