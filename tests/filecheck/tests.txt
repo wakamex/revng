@@ -569,6 +569,7 @@ lift/image-base-two-registers-jump-table.S
 lift/image-base-unseen-jump-table-pe.S
 lift/import-tail-call.S
 lift/indirect-tail-call.S
+lift/leaf-relative-jump-table.S
 lift/int3-no-fallthrough.S
 lift/jump-table-extent.S
 lift/ldmxcsr-rounding-table.S

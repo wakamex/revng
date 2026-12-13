@@ -236,6 +236,10 @@ public:
 
 private:
   std::optional<unsigned> find(uint64_t Address) const;
+  /// For an address in no range of a PE program, the end of the range before it
+  /// and the start of the one after: where a leaf function, which has no
+  /// unwind entry, lies
+  std::optional<std::pair<uint64_t, uint64_t>> gapAround(uint64_t Address) const;
   const Sweep &sweep(unsigned Index);
   const std::vector<unsigned> &group(unsigned Index);
   /// The walk of the function containing the range \p Index

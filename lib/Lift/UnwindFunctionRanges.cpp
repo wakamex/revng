@@ -294,6 +294,18 @@ bool UnwindFunctionRanges::initializeDisassembler(
   return Disassembler != nullptr and InstrAnalysis != nullptr;
 }
 
+std::optional<std::pair<uint64_t, uint64_t>>
+UnwindFunctionRanges::gapAround(uint64_t Address) const {
+  if (not FromPData or Ranges.empty() or find(Address))
+    return std::nullopt;
+  auto Next = llvm::upper_bound(Ranges, Address, [](uint64_t A, const Range &R) {
+    return A < R.Start;
+  });
+  if (Next == Ranges.begin() or Next == Ranges.end())
+    return std::nullopt;
+  return std::make_pair(std::prev(Next)->End, Next->Start);
+}
+
 std::optional<unsigned> UnwindFunctionRanges::find(uint64_t Address) const {
   auto It = llvm::upper_bound(Ranges, Address, [](uint64_t A, const Range &R) {
     return A < R.Start;
@@ -618,12 +630,24 @@ UnwindFunctionRanges::relativeJumpTable(MetaAddress Jump) {
       Architecture != model::Architecture::x86_64)
     return std::nullopt;
 
+  // A leaf function has no unwind entry: its jump lies between two ranges, and
+  // that gap stands in for its range, with no sweep of it
   auto Index = find(Jump.address());
-  if (not Index or not isInstructionStart(*Index, Jump.address()))
+  std::optional<std::pair<uint64_t, uint64_t>> Gap;
+  if (not Index) {
+    Gap = gapAround(Jump.address());
+    if (not Gap)
+      return std::nullopt;
+  } else if (not isInstructionStart(*Index, Jump.address())) {
     return std::nullopt;
+  }
 
-  const Range &R = Ranges[*Index];
-  const Sweep &S = sweep(*Index);
+  struct {
+    uint64_t Start;
+    uint64_t End;
+  } R{ Index ? Ranges[*Index].Start : Gap->first,
+       Index ? Ranges[*Index].End : Gap->second };
+  const Sweep *S = Index ? &sweep(*Index) : nullptr;
   uint64_t JumpAddress = Jump.address();
 
   struct Decoded {
@@ -749,6 +773,67 @@ UnwindFunctionRanges::relativeJumpTable(MetaAddress Jump) {
     return std::nullopt;
   };
 
+  // MSVC's memset keeps the image base in the jump's register and loads the
+  // offset into another: lea T, [rip + image base]; mov R32, [T + I * 4 + D];
+  // add T, R; jmp T. Nothing in between may write T, nor R between the load and
+  // the add
+  auto MatchBaseInTarget =
+    [&](ArrayRef<Decoded> Instructions) -> std::optional<Dispatch> {
+    if (not FromPData or Instructions.empty()
+        or Instructions.back().Name != "JMP64r")
+      return std::nullopt;
+    unsigned Target = Instructions.back().Instruction.getOperand(0).getReg();
+    auto Writes = [this](const MCInst &I, unsigned Register) {
+      const MCInstrDesc &Description = InstrInfo->get(I.getOpcode());
+      for (unsigned Def = 0; Def < Description.getNumDefs(); ++Def)
+        if (I.getOperand(Def).isReg()
+            and RegisterInfo->isSubRegisterEq(I.getOperand(Def).getReg(),
+                                              Register))
+          return true;
+      return false;
+    };
+    unsigned Offset = 0;
+    std::optional<int64_t> TableOffset;
+    for (auto It = std::next(Instructions.rbegin()); It != Instructions.rend();
+         ++It) {
+      const MCInst &I = It->Instruction;
+      if (Offset == 0) {
+        if ((It->Name == "ADD64rr" or It->Name == "ADD64rr_REV")
+            and I.getOperand(0).getReg() == Target
+            and I.getOperand(1).getReg() == Target) {
+          Offset = I.getOperand(2).getReg();
+          continue;
+        }
+        if (Writes(I, Target))
+          return std::nullopt;
+      } else if (not TableOffset) {
+        if (It->Name == "MOV32rm"
+            and RegisterInfo->isSubRegisterEq(Offset, I.getOperand(0).getReg())
+            and I.getOperand(1).getReg() == Target
+            and I.getOperand(2).getImm() == 4 and I.getOperand(3).getReg() != 0
+            and I.getOperand(4).isImm() and I.getOperand(5).getReg() == 0) {
+          TableOffset = I.getOperand(4).getImm();
+          continue;
+        }
+        if (Writes(I, Offset) or Writes(I, Target))
+          return std::nullopt;
+      } else {
+        if (It->Name == "LEA64r" and I.getOperand(0).getReg() == Target
+            and RegisterInfo->getName(I.getOperand(1).getReg())
+                  == StringRef("RIP")
+            and I.getOperand(3).getReg() == 0 and I.getOperand(4).isImm()) {
+          uint64_t Base = It->Address + It->Size + I.getOperand(4).getImm();
+          if (Base != ImageBase)
+            return std::nullopt;
+          return Dispatch{ ImageBase + *TableOffset, true, *TableOffset };
+        }
+        if (Writes(I, Target))
+          return std::nullopt;
+      }
+    }
+    return std::nullopt;
+  };
+
   // The instructions up to and including the jump, as the sweep of its range
   // decoded them, back far enough to find a base loaded early in the
   // function, or, past a byte the sweep could not decode, as in protected
@@ -756,12 +841,12 @@ UnwindFunctionRanges::relativeJumpTable(MetaAddress Jump) {
   // decoding lands on it
   constexpr unsigned Window = 128;
   std::optional<Dispatch> Found;
-  if (JumpAddress < S.DecodedEnd) {
+  if (S and JumpAddress < S->DecodedEnd) {
     SmallVector<Decoded, Window> Instructions;
     for (uint64_t Offset = JumpAddress - R.Start + 1;
          Offset > 0 and Instructions.size() < Window;) {
       --Offset;
-      if (not S.InstructionStarts.test(Offset))
+      if (not S->InstructionStarts.test(Offset))
         continue;
       auto D = Decode(R.Start + Offset);
       if (not D)
@@ -770,6 +855,8 @@ UnwindFunctionRanges::relativeJumpTable(MetaAddress Jump) {
     }
     std::reverse(Instructions.begin(), Instructions.end());
     Found = Match(Instructions);
+    if (not Found)
+      Found = MatchBaseInTarget(Instructions);
   } else {
     constexpr uint64_t MaxBack = 40;
     for (uint64_t Back = 1; Back <= std::min(MaxBack, JumpAddress - R.Start)
@@ -791,6 +878,8 @@ UnwindFunctionRanges::relativeJumpTable(MetaAddress Jump) {
         return std::nullopt;
       Instructions.push_back(std::move(*D));
       Found = Match(Instructions);
+    if (not Found)
+      Found = MatchBaseInTarget(Instructions);
     }
   }
   if (not Found)
@@ -834,8 +923,20 @@ UnwindFunctionRanges::tableExtent(MetaAddress Jump,
     return std::nullopt;
 
   auto JumpRange = find(Jump.address());
-  if (not JumpRange)
-    return std::nullopt;
+  if (not JumpRange) {
+    // A leaf function's table: its entries lead into the gap its jump is in
+    auto Gap = gapAround(Jump.address());
+    if (not Gap)
+      return std::nullopt;
+    size_t Extent = 0;
+    for (const MetaAddress &Target : Targets) {
+      if (not Target.isValid() or Target.type() != CodeType
+          or Target.address() < Gap->first or Target.address() >= Gap->second)
+        break;
+      ++Extent;
+    }
+    return Extent;
+  }
 
   const std::vector<unsigned> &Parts = group(*JumpRange);
 
