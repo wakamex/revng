@@ -2351,8 +2351,11 @@ Changes DetectABI::runAnalyses(MetaAddress EntryAddress,
     const CSVSet *CalleeReturns = nullptr;
     CSVSet Unknown;
     if (CallSite.CalleeAddress.isValid()) {
-      CalleeReturns = &Oracle.getLocalFunction(CallSite.CalleeAddress)
-                         .ABIResults.ProducedRegisters;
+      // What a callee that never returns produces never reaches this function
+      const auto &Callee = Oracle.getLocalFunction(CallSite.CalleeAddress);
+      if (Callee.Attributes.contains(model::FunctionAttribute::NoReturn))
+        continue;
+      CalleeReturns = &Callee.ABIResults.ProducedRegisters;
     } else if (auto It = DynamicCallees.find(BlockID);
                It != DynamicCallees.end()) {
       CalleeReturns = &Oracle.getDynamicFunction(It->second)

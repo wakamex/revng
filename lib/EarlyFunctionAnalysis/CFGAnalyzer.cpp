@@ -1386,6 +1386,17 @@ CFGAnalyzer::milkInfo(const MetaAddress &Address,
     Attributes.insert(model::FunctionAttribute::NoReturn);
   }
 
+  // A function the model declares NoReturn stays so whatever paths reach a
+  // return: the declaration comes from the user or an importer, which knows,
+  // as for MSVC's __report_gsfailure, that the process ends in a call the
+  // analysis sees return, such as TerminateProcess
+  if (const model::Function *Model = Binary->Functions().tryGet(Address);
+      Model
+      and Model->Attributes().contains(model::FunctionAttribute::NoReturn)) {
+    Attributes.erase(model::FunctionAttribute::HasOneBrokenReturn);
+    Attributes.insert(model::FunctionAttribute::NoReturn);
+  }
+
   for (efa::BasicBlock &Block : CFG) {
     if (Block.Successors().size() == 0)
       revng_log(Log, "Block without successors: " << Block.ID().toString());
