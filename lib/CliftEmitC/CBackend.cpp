@@ -17,60 +17,65 @@
 
 using namespace clift;
 
-/// A load or store at a constant byte offset from a pointer, which C spells
+/// A load or store at a byte offset from a pointer, which C spells
 /// `*(generic32_t *) ((generic8_t *) p + 0x40LL)`, prints as `AT32(p, 0x40)`, a
 /// macro of the runtime header expanding to that expression: the offset stays
 /// the one in the machine code, in a quarter of the text. The macro's name
 /// gives the width and kind of the value: AT8 to AT64 for generic integers,
-/// ATF32 and ATF64 for floats.
+/// ATF32 and ATF64 for floats. The offset may be computed, as an element's,
+/// `AT32(p, i * 24LL)`. The address alone, `(generic32_t *) ((generic8_t *) p +
+/// 0x78LL)`, prints as `ADDR32(p, 0x78)`, which expands to that typed pointer.
 static llvm::cl::opt<bool> OffsetAccessMacros("c-offset-access-macros",
                                               llvm::cl::desc("Print loads and "
                                                              "stores at a "
-                                                             "constant byte "
-                                                             "offset as "
-                                                             "AT32(p, 0x40)"),
+                                                             "byte offset as "
+                                                             "AT32(p, 0x40) "
+                                                             "and their "
+                                                             "addresses as "
+                                                             "ADDR32(p, "
+                                                             "0x40)"),
                                               llvm::cl::init(false));
 
 namespace {
 
-/// The parts of an access at a constant byte offset from a pointer
+/// The parts of a pointer at a byte offset from another
 struct OffsetAccess {
-  llvm::StringRef Macro;
+  std::string Macro;
   mlir::Value Base;
-  llvm::APInt Offset;
+  mlir::Value Offset;
 };
 
-/// `*(T *) ((generic8_t *) Base + Offset)`, or `*(T *) (Base + Offset)` for a
-/// `Base` that already points to bytes, with T a generic integer or a float
-static std::optional<OffsetAccess> matchOffsetAccess(IndirectionOp Op) {
-  auto Cast = Op.getPointer().getDefiningOp<CastOpInterface>();
+/// `(T *) ((generic8_t *) Base + Offset)`, or `(T *) (Base + Offset)` for a
+/// `Base` that already points to bytes, with T a generic integer or a float,
+/// named \p Prefix followed by T's kind and width, such as AT32 or ADDRF64
+static std::optional<OffsetAccess> matchOffsetPointer(CastOpInterface Cast,
+                                                      llvm::StringRef Prefix) {
   if (not Cast)
     return std::nullopt;
   auto Pointer = unwrapped_dyn_cast<PointerType>(Cast.getType());
   if (not Pointer)
     return std::nullopt;
   mlir::Type Pointee = unwrapTypedefs(Pointer.getPointeeType());
-  llvm::StringRef Macro;
+  llvm::StringRef Kind;
+  uint64_t Size = 0;
   if (auto Integer = mlir::dyn_cast<IntegerType>(Pointee);
       Integer and Integer.getKind() == IntegerKind::Generic) {
-    static constexpr llvm::StringRef Names[] = { "AT8", "AT16", "", "AT32",
-                                                 "",    "",     "", "AT64" };
-    if (Integer.getSize() == 0 or Integer.getSize() > 8)
+    Size = Integer.getSize();
+    if (Size != 1 and Size != 2 and Size != 4 and Size != 8)
       return std::nullopt;
-    Macro = Names[Integer.getSize() - 1];
   } else if (auto Float = mlir::dyn_cast<FloatType>(Pointee)) {
-    Macro = Float.getSize() == 4 ? "ATF32" :
-            Float.getSize() == 8 ? "ATF64" :
-                                   "";
+    Kind = "F";
+    Size = Float.getSize();
+    if (Size != 4 and Size != 8)
+      return std::nullopt;
+  } else {
+    return std::nullopt;
   }
-  if (Macro.empty() or isConst(Pointer.getPointeeType()))
+  if (isConst(Pointer.getPointeeType()))
     return std::nullopt;
 
   auto Add = Cast.getValue().getDefiningOp<PtrAddOp>();
   if (not Add)
-    return std::nullopt;
-  auto Immediate = Add.getOffset().getDefiningOp<ImmediateOp>();
-  if (not Immediate)
     return std::nullopt;
   auto Bytes = unwrapped_dyn_cast<PointerType>(Add.getPointer().getType());
   auto Byte = Bytes ? unwrapped_dyn_cast<IntegerType>(Bytes.getPointeeType()) :
@@ -81,7 +86,20 @@ static std::optional<OffsetAccess> matchOffsetAccess(IndirectionOp Op) {
   mlir::Value Base = Add.getPointer();
   if (auto BaseCast = Base.getDefiningOp<CastOpInterface>())
     Base = BaseCast.getValue();
-  return OffsetAccess{ Macro, Base, Immediate.getValue() };
+  std::string Macro = (Prefix + Kind + llvm::Twine(Size * 8)).str();
+  return OffsetAccess{ std::move(Macro), Base, Add.getOffset() };
+}
+
+/// `*(T *) ((generic8_t *) Base + Offset)`, printed as AT32 and the like
+static std::optional<OffsetAccess> matchOffsetAccess(IndirectionOp Op) {
+  return matchOffsetPointer(Op.getPointer().getDefiningOp<CastOpInterface>(),
+                            "AT");
+}
+
+/// `(T *) ((generic8_t *) Base + Offset)` used other than through `*`, printed
+/// as ADDR32 and the like
+static std::optional<OffsetAccess> matchOffsetAddress(CastOpInterface Cast) {
+  return matchOffsetPointer(Cast, "ADDR");
 }
 
 static bool isVisibleStatement(mlir::Operation *Op) {
@@ -569,25 +587,37 @@ public:
     Tokens.emitOperator(CTE::Operator::RightBracket);
   }
 
-  RecursiveCoroutine<void> emitOffsetAccessExpression(mlir::Value V) {
-    auto Access = *matchOffsetAccess(V.getDefiningOp<IndirectionOp>());
+  RecursiveCoroutine<void> emitOffsetMacro(OffsetAccess Access) {
     Tokens.emitMacro(Access.Macro);
     Tokens.emitOperator(CTE::Operator::LeftParenthesis);
     CurrentPrecedence = OperatorPrecedence::Comma;
     rc_recur emitExpression(Access.Base);
     Tokens.emitPunctuator(CTE::Punctuator::Comma);
     Tokens.emitSpace();
-    llvm::APInt Offset = Access.Offset;
-    if (Offset.isNegative()) {
-      Tokens.emitOperator(CTE::Operator::Minus);
-      Offset.negate();
+    if (auto Immediate = Access.Offset.getDefiningOp<ImmediateOp>()) {
+      llvm::APInt Offset = Immediate.getValue();
+      if (Offset.isNegative()) {
+        Tokens.emitOperator(CTE::Operator::Minus);
+        Offset.negate();
+      }
+      Tokens.emitIntegerLiteral(Offset,
+                                CTE::IntegerSuffix{ .Unsigned = false,
+                                                    .MinimumType =
+                                                      CStandardType::Int },
+                                16);
+    } else {
+      CurrentPrecedence = OperatorPrecedence::Comma;
+      rc_recur emitExpression(Access.Offset);
     }
-    Tokens.emitIntegerLiteral(Offset,
-                              CTE::IntegerSuffix{ .Unsigned = false,
-                                                  .MinimumType =
-                                                    CStandardType::Int },
-                              16);
     Tokens.emitOperator(CTE::Operator::RightParenthesis);
+  }
+
+  RecursiveCoroutine<void> emitOffsetAccessExpression(mlir::Value V) {
+    rc_recur emitOffsetMacro(*matchOffsetAccess(V.getDefiningOp<IndirectionOp>()));
+  }
+
+  RecursiveCoroutine<void> emitOffsetAddressExpression(mlir::Value V) {
+    rc_recur emitOffsetMacro(*matchOffsetAddress(V.getDefiningOp<CastOpInterface>()));
   }
 
   RecursiveCoroutine<void> emitCallExpression(mlir::Value V) {
@@ -933,6 +963,13 @@ public:
     }
 
     if (auto Cast = mlir::dyn_cast<CastOpInterface>(E.getOperation())) {
+      if (OffsetAccessMacros and matchOffsetAddress(Cast)) {
+        return {
+          .Precedence = OperatorPrecedence::Primary,
+          .Emit = &CliftToCEmitter::emitOffsetAddressExpression,
+        };
+      }
+
       if (auto BitCast = mlir::dyn_cast<BitCastOp>(E.getOperation())) {
         if (requiresExplicitBitCast(BitCast)) {
           return {

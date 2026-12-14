@@ -7,7 +7,10 @@
 // `AT32(p, 0x40)`, a macro of the runtime header expanding to the same
 // expression: a float is ATF32, a negative offset stays negative, a base that
 // already points to bytes needs no cast, and a type the macros do not name
-// keeps the cast. Without the option the casts are printed.
+// keeps the cast. The offset may be computed, `AT32(p, i * 24UL)`, and the
+// address alone, `(generic32_t *) ((generic8_t *) p + 0x78UL)` used other than
+// through `*`, prints as `ADDR32(p, 0x78)`. Without the option the casts are
+// printed.
 
 // RUN: %root/bin/revng clift-opt --emit-c -c-offset-access-macros %s -o /dev/null | FileCheck %s
 // RUN: %root/bin/revng clift-opt --emit-c %s -o /dev/null | FileCheck --check-prefix=CAST %s
@@ -40,6 +43,14 @@ module attributes {clift.module} {
     %b = clift.local : !generic8_t$ptr attributes {
       handle = "/local-variable/0x40001001:Code_x86_64/1",
       name = "b"
+    }
+    %i = clift.local : !generic64_t attributes {
+      handle = "/local-variable/0x40001001:Code_x86_64/2",
+      name = "i"
+    }
+    %q = clift.local : !generic32_t$ptr attributes {
+      handle = "/local-variable/0x40001001:Code_x86_64/3",
+      name = "q"
     }
 
     // CHECK: AT32(p, 0x40);
@@ -82,6 +93,28 @@ module attributes {clift.module} {
       %3 = clift.bitcast %2 : !generic8_t$ptr -> !int32_t$ptr
       %4 = clift.indirection %3 : !int32_t$ptr
       clift.yield %4 : !int32_t
+    }
+    // CHECK: AT32(p, i * 24UL);
+    // CAST: *(generic32_t *) ((generic8_t *) p + i * 24UL);
+    clift.expr {
+      %0 = clift.bitcast %p : !s$ptr -> !generic8_t$ptr
+      %1 = clift.imm 24 : !generic64_t
+      %2 = clift.mul %i, %1 : !generic64_t
+      %3 = clift.ptr_add %0, %2 : (!generic8_t$ptr, !generic64_t)
+      %4 = clift.bitcast %3 : !generic8_t$ptr -> !generic32_t$ptr
+      %5 = clift.indirection %4 : !generic32_t$ptr
+      clift.yield %5 : !generic32_t
+    }
+
+    // CHECK: q = ADDR32(p, 0x78);
+    // CAST: q = (generic32_t *) ((generic8_t *) p + 0x78UL);
+    clift.expr {
+      %0 = clift.bitcast %p : !s$ptr -> !generic8_t$ptr
+      %1 = clift.imm 120 {clift.radix = 16 : ui32} : !generic64_t
+      %2 = clift.ptr_add %0, %1 : (!generic8_t$ptr, !generic64_t)
+      %3 = clift.bitcast %2 : !generic8_t$ptr -> !generic32_t$ptr
+      %4 = clift.assign %q, %3 : !generic32_t$ptr
+      clift.yield %4 : !generic32_t$ptr
     }
   }
 }
