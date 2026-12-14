@@ -305,6 +305,51 @@ struct MaskTruncatedPattern : mlir::OpRewritePattern<BitwiseAndOp> {
   }
 };
 
+/// \return whether evaluating \p V can do nothing but compute its value: no
+/// call, assignment or increment, and no read through a pointer, which a
+/// condition before it may be what keeps from faulting
+static bool isSkippable(mlir::Value V) {
+  mlir::Operation *Op = V.getDefiningOp();
+  if (Op == nullptr)
+    return true;
+  if (mlir::isa<CallOp,
+                AssignOp,
+                CommaOp,
+                IncrementOp,
+                DecrementOp,
+                PostIncrementOp,
+                PostDecrementOp,
+                IndirectionOp,
+                IndirectAccessOp,
+                SubscriptOp>(Op))
+    return false;
+  return llvm::all_of(Op->getOperands(), isSkippable);
+}
+
+/// `(int) a | (int) b`, with `a` and `b` booleans, becomes `(int) (a || b)`,
+/// and `&` becomes `&&`: the value is the same 0 or 1, and the condition reads
+/// as one, `(p & 1) != 0 || !p` rather than `(p & 1) != 0 | !p`. Only when
+/// evaluating `b` has no effect, since `||` and `&&` may skip it.
+template<typename BitwiseT, typename LogicalT>
+struct BooleanBitwisePattern : mlir::OpRewritePattern<BitwiseT> {
+  using mlir::OpRewritePattern<BitwiseT>::OpRewritePattern;
+
+  mlir::LogicalResult matchAndRewrite(BitwiseT Op,
+                                      mlir::PatternRewriter &Rewriter) const
+    override {
+    auto L = Op.getLhs().template getDefiningOp<BoolExtendOp>();
+    auto R = Op.getRhs().template getDefiningOp<BoolExtendOp>();
+    if (not L or not R or not isSkippable(R.getValue()))
+      return mlir::failure();
+
+    auto Logical = Rewriter.create<LogicalT>(Op.getLoc(),
+                                             L.getValue(),
+                                             R.getValue());
+    Rewriter.replaceOpWithNewOp<BoolExtendOp>(Op, Op.getType(), Logical);
+    return mlir::success();
+  }
+};
+
 /// `(int) x == N`, with x of an enum type that has an enumerator of value N,
 /// becomes `x == NAME`: a value typed as an enum, such as a message's ID,
 /// was read as an integer to compare it with constants, which printed as
@@ -430,6 +475,10 @@ struct ExpressionPostProcessingPass
     Set.add<expression_post_processing::AddNegatedImmediatePattern,
             expression_post_processing::AndNegatedImmediatePattern,
             expression_post_processing::MaskTruncatedPattern,
+            expression_post_processing::BooleanBitwisePattern<BitwiseOrOp,
+                                                              LogicalOrOp>,
+            expression_post_processing::BooleanBitwisePattern<BitwiseAndOp,
+                                                              LogicalAndOp>,
             expression_post_processing::PtrAddNegatedImmediatePattern,
             expression_post_processing::FloatLoadBitCastPattern,
             expression_post_processing::UnionReadBitCastPattern,

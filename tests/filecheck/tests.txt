@@ -154,6 +154,7 @@ clift/emit-strings/match.mlir
 clift/expression-rewrites/addressof.mlir
 clift/expression-rewrites/assign-type-punned-discarded.mlir
 clift/expression-rewrites/assign-type-punned-read.mlir
+clift/expression-rewrites/boolean-bitwise.mlir
 clift/expression-rewrites/cast-collapsible.mlir
 clift/expression-rewrites/cast-immediate.mlir
 clift/expression-rewrites/cast-redundant.mlir
