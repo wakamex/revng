@@ -267,6 +267,44 @@ struct AndNegatedImmediatePattern : mlir::OpRewritePattern<BitwiseAndOp> {
   }
 };
 
+/// `(T) x & K`, a truncation masked with a constant, becomes `(T) (x & K)`:
+/// the mask keeps only bits the truncation keeps too, so the two commute, and
+/// with the mask inside, the truncation of a value that fits in `T` prints as
+/// nothing. A pointer tag test then reads `((generic64_t) p & 0x1) != 0`
+/// rather than `(generic8_t) ((generic8_t) (generic64_t) p & 0x1) != 0`.
+struct MaskTruncatedPattern : mlir::OpRewritePattern<BitwiseAndOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  mlir::LogicalResult matchAndRewrite(BitwiseAndOp Op,
+                                      mlir::PatternRewriter &Rewriter) const
+    override {
+    auto Truncate = Op.getLhs().getDefiningOp<TruncateOp>();
+    auto Mask = Op.getRhs().getDefiningOp<ImmediateOp>();
+    if (not Truncate or not Mask) {
+      Truncate = Op.getRhs().getDefiningOp<TruncateOp>();
+      Mask = Op.getLhs().getDefiningOp<ImmediateOp>();
+    }
+    if (not Truncate or not Mask or Op->hasAttr("clift.intrinsic"))
+      return mlir::failure();
+
+    mlir::Value Wide = Truncate.getValue();
+    auto WideType = getUnderlyingIntegerType(Wide.getType());
+    if (not WideType)
+      return mlir::failure();
+
+    uint64_t Value = Mask.getValue().getZExtValue();
+    auto WideMask = Rewriter.create<ImmediateOp>(Mask.getLoc(),
+                                                 Wide.getType(),
+                                                 Value);
+    auto And = Rewriter.create<BitwiseAndOp>(Op.getLoc(),
+                                             Wide.getType(),
+                                             Wide,
+                                             WideMask);
+    Rewriter.replaceOpWithNewOp<TruncateOp>(Op, Op.getType(), And);
+    return mlir::success();
+  }
+};
+
 /// `(int) x == N`, with x of an enum type that has an enumerator of value N,
 /// becomes `x == NAME`: a value typed as an enum, such as a message's ID,
 /// was read as an integer to compare it with constants, which printed as
@@ -391,6 +429,7 @@ struct ExpressionPostProcessingPass
     expression_post_processing::populateWithGenerated(Set);
     Set.add<expression_post_processing::AddNegatedImmediatePattern,
             expression_post_processing::AndNegatedImmediatePattern,
+            expression_post_processing::MaskTruncatedPattern,
             expression_post_processing::PtrAddNegatedImmediatePattern,
             expression_post_processing::FloatLoadBitCastPattern,
             expression_post_processing::UnionReadBitCastPattern,

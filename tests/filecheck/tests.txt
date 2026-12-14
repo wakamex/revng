@@ -165,6 +165,7 @@ clift/expression-rewrites/enum-immediate.mlir
 clift/expression-rewrites/float-load-bitcast.mlir
 clift/expression-rewrites/indirect-access.mlir
 clift/expression-rewrites/indirection.mlir
+clift/expression-rewrites/mask-truncated.mlir
 clift/expression-rewrites/negative-immediate-operands.mlir
 clift/expression-rewrites/not-cmpeq.mlir
 clift/expression-rewrites/not-cmpge.mlir
@@ -276,6 +277,7 @@ clift/implicit-cast-elision/neg.mlir
 clift/implicit-cast-elision/null-pointer-constant.mlir
 clift/implicit-cast-elision/not.mlir
 clift/implicit-cast-elision/shl.mlir
+clift/implicit-cast-elision/value-preserving-truncate.mlir
 clift/model-import/ArrayType.yml
 clift/model-import/CABIFunctionType1.yml
 clift/model-import/CABIFunctionType2.yml

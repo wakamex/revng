@@ -2,6 +2,8 @@
 // This file is distributed under the MIT License. See LICENSE.md for details.
 //
 
+#include <optional>
+
 #include "revng/ADT/ScopedExchange.h"
 #include "revng/Clift/CliftC.h"
 #include "revng/Clift/CliftOpHelpers.h"
@@ -277,9 +279,106 @@ private:
     }
   }
 
+  /// \return how many low bits hold every value of \p V, when \p V is known
+  /// never to be negative
+  static std::optional<uint64_t> valueBits(mlir::Value V) {
+    auto Int = getUnderlyingIntegerType(V.getType());
+    if (not Int)
+      return std::nullopt;
+
+    std::optional<uint64_t> Own;
+    if (not Int.isSigned())
+      Own = 8 * Int.getSize();
+
+    auto Narrower = [&](std::optional<uint64_t> Bits) {
+      if (Bits and Own)
+        return std::optional(std::min(*Bits, *Own));
+      return Bits ? Bits : Own;
+    };
+
+    mlir::Operation *Op = V.getDefiningOp();
+    if (Op == nullptr)
+      return Own;
+
+    if (auto Immediate = mlir::dyn_cast<ImmediateOp>(Op)) {
+      const llvm::APInt &Value = Immediate.getValue();
+      if (Int.isSigned() and Value.isNegative())
+        return std::nullopt;
+      return Value.getActiveBits();
+    }
+
+    if (mlir::isa<BoolExtendOp>(Op))
+      return 1;
+
+    if (auto Extend = mlir::dyn_cast<ZeroExtendOp>(Op)) {
+      auto From = getUnderlyingIntegerType(Extend.getValue().getType());
+      return Narrower(From ? std::optional(8 * From.getSize()) : std::nullopt);
+    }
+
+    if (auto Cast = mlir::dyn_cast<ImplicitCastOp>(Op))
+      return Narrower(valueBits(Cast.getValue()));
+
+    if (auto Truncate = mlir::dyn_cast<TruncateOp>(Op)) {
+      // Truncating keeps a value that already fits, and otherwise leaves
+      // the type's own bits, which may be negative in a signed type
+      auto Bits = valueBits(Truncate.getValue());
+      uint64_t Limit = 8 * Int.getSize() - (Int.isSigned() ? 1 : 0);
+      if (Bits and *Bits <= Limit)
+        return Bits;
+      return Own;
+    }
+
+    if (mlir::isa<BitwiseAndOp>(Op)) {
+      // Masking with a value that is never negative bounds the result by it
+      auto L = valueBits(Op->getOperand(0));
+      auto R = valueBits(Op->getOperand(1));
+      if (L and R)
+        return Narrower(std::min(*L, *R));
+      return Narrower(L ? L : R);
+    }
+
+    if (mlir::isa<BitwiseOrOp, BitwiseXorOp>(Op)) {
+      auto L = valueBits(Op->getOperand(0));
+      auto R = valueBits(Op->getOperand(1));
+      if (L and R)
+        return Narrower(std::max(*L, *R));
+      return Own;
+    }
+
+    if (mlir::isa<ShrOp>(Op)) {
+      auto Bits = valueBits(Op->getOperand(0));
+      auto Amount = Op->getOperand(1).getDefiningOp<ImmediateOp>();
+      if (Bits and Amount and Amount.getValue().ult(*Bits))
+        return Narrower(*Bits - Amount.getValue().getZExtValue());
+      return Narrower(Bits);
+    }
+
+    return Own;
+  }
+
+  /// A truncation of a value that already fits in the narrower type changes
+  /// no value, whatever the context: C converts the wider value implicitly
+  /// where a conversion is due, and promotes the narrower one back to `int`
+  /// in any arithmetic, so only the type's rank differs. Masks, booleans and
+  /// bitwise combinations of narrow operands are such values, which
+  /// promotion to `int` otherwise prints as `(generic8_t) ((generic8_t) X
+  /// & 0x1F)`.
+  void elideValuePreservingTruncation(TruncateOp Truncate) {
+    auto Int = getUnderlyingIntegerType(Truncate.getType());
+    if (not Int)
+      return;
+
+    auto Bits = valueBits(Truncate.getValue());
+    if (Bits and *Bits <= 8 * Int.getSize() - (Int.isSigned() ? 1 : 0))
+      addImplicitConversion(Truncate);
+  }
+
   void elideCastsInContext(mlir::Operation *Op) {
     if (Op->hasAttr("clift.intrinsic"))
       return;
+
+    if (auto Truncate = mlir::dyn_cast<TruncateOp>(Op))
+      elideValuePreservingTruncation(Truncate);
 
     if (auto Yield = mlir::dyn_cast<YieldOp>(Op)) {
       if (isBooleanTestedRegion(Yield->getParentRegion()))
