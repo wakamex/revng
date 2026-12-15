@@ -9,13 +9,15 @@
 // fits in that type, as a mask, a boolean or a bitwise combination of narrow
 // operands does: it becomes implicit and prints as nothing, here where the
 // narrow result is widened into a 64-bit variable. A result that may not fit
-// keeps its truncation.
+// keeps its truncation, and so does a truncation from a type wider than int,
+// without which the arithmetic using the value would not wrap at 32 bits.
 
 !void = !clift.void
 !generic8_t = !clift.int<generic 1>
 !generic64_t = !clift.int<generic 8>
 !int8_t = !clift.int<signed 1>
 !int64_t = !clift.int<signed 8>
+!generic32_t = !clift.int<generic 4>
 
 !f = !clift.func<
   "/type-definition/1001-CABIFunctionDefinition" : !void(!generic8_t, !generic8_t, !generic64_t, !int8_t, !int64_t)
@@ -98,6 +100,24 @@ module attributes {clift.module} {
       %w = clift.sext %r : !int8_t -> !int64_t
       %a = clift.assign %arg4, %w : !int64_t
       clift.yield %a : !int64_t
+    }
+  }
+  // A 64-bit value masked to 29 bits fits in 32, but multiplying it in 64
+  // bits would not wrap as the 32-bit product does: the truncation stays
+  // CHECK-LABEL: @wide_source
+  clift.func @wide_source<!f>(%arg0 : !generic8_t, %arg1 : !generic8_t, %arg2 : !generic64_t, %arg3 : !int8_t, %arg4 : !int64_t) attributes {
+    handle = "/function/0x40001006:Code_x86_64"
+  } {
+    clift.expr {
+      %k = clift.imm 536870908 : !generic64_t
+      %m = clift.bitand %arg2, %k : !generic64_t
+      // CHECK: clift.truncate {{.*}} : !generic64_t -> !generic32_t
+      %t = clift.truncate %m : !generic64_t -> !generic32_t
+      %f = clift.imm 536870909 : !generic32_t
+      %p = clift.mul %t, %f : !generic32_t
+      %w = clift.zext %p : !generic32_t -> !generic64_t
+      %a = clift.assign %arg2, %w : !generic64_t
+      clift.yield %a : !generic64_t
     }
   }
 }

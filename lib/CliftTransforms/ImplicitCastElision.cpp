@@ -356,16 +356,19 @@ private:
     return Own;
   }
 
-  /// A truncation of a value that already fits in the narrower type changes
-  /// no value, whatever the context: C converts the wider value implicitly
-  /// where a conversion is due, and promotes the narrower one back to `int`
-  /// in any arithmetic, so only the type's rank differs. Masks, booleans and
-  /// bitwise combinations of narrow operands are such values, which
-  /// promotion to `int` otherwise prints as `(generic8_t) ((generic8_t) X
-  /// & 0x1F)`.
+  /// A truncation from `int` of a value that already fits in the narrower
+  /// type changes no value, whatever the context: C converts the value
+  /// implicitly where a conversion is due, and promotes the narrower type
+  /// back to `int` in any arithmetic, so only the type's rank differs. Masks,
+  /// booleans and bitwise combinations of narrow operands are such values,
+  /// which promotion to `int` otherwise prints as `(generic8_t) ((generic8_t)
+  /// X & 0x1F)`. A truncation from a type wider than `int` stays: without it
+  /// the arithmetic using the value would be done in the wider type, and a
+  /// product that wraps at 32 bits would not.
   void elideValuePreservingTruncation(TruncateOp Truncate) {
     auto Int = getUnderlyingIntegerType(Truncate.getType());
-    if (not Int)
+    auto From = getUnderlyingIntegerType(Truncate.getValue().getType());
+    if (not Int or not From or From.getSize() > DataModel.getIntSize())
       return;
 
     auto Bits = valueBits(Truncate.getValue());
