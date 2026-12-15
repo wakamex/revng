@@ -2558,13 +2558,15 @@ static void runDetectABI(Module &M,
                          const CSVGlobals &Globals,
                          ControlFlowGraphCache &FMC,
                          TupleTree<model::Binary> &Binary,
-                         PreliminaryAnalysisCache &Analyses) {
+                         PreliminaryAnalysisCache &Analyses,
+                         const std::set<MetaAddress> &DeclaredNoReturn) {
   using FSOracle = FunctionSummaryOracle;
   llvm::Task Task(2, "Prepare the ABI detection");
   Task.advance("Import prototypes");
   FSOracle Oracle = FSOracle::importFullPrototypes(M, Globals, *Binary);
   Task.advance("Create the CFG analyzer");
   CFGAnalyzer Analyzer(M, Root, Globals, Binary, Oracle);
+  Analyzer.setDeclaredNoReturn(&DeclaredNoReturn);
   Task.complete();
   DetectABI ABIDetector(M,
                         Root,
@@ -2605,13 +2607,32 @@ llvm::Error DetectABI::run(Model &Model,
   // first one analyzed, and can reuse the results whose inputs did not change
   efa::PreliminaryAnalysisCache Analyses;
 
+  // The functions the model declares NoReturn before the first run writes its
+  // results to it
+  std::set<MetaAddress> DeclaredNoReturn;
+  for (const model::Function &Function : Binary.Functions())
+    if (Function.Attributes().contains(model::FunctionAttribute::NoReturn))
+      DeclaredNoReturn.insert(Function.Entry());
+
   efa::collectFunctionsFromCallees(Module, Binary);
-  efa::runDetectABI(Module, Root, Globals, FMC, TupleModel, Analyses);
+  efa::runDetectABI(Module,
+                    Root,
+                    Globals,
+                    FMC,
+                    TupleModel,
+                    Analyses,
+                    DeclaredNoReturn);
   {
     llvm::Task Task(1, "Collect functions from unused addresses");
     collectFunctionsFromUnusedAddresses(Module, Root, Binary, FMC);
   }
-  efa::runDetectABI(Module, Root, Globals, FMC, TupleModel, Analyses);
+  efa::runDetectABI(Module,
+                    Root,
+                    Globals,
+                    FMC,
+                    TupleModel,
+                    Analyses,
+                    DeclaredNoReturn);
 
   return llvm::Error::success();
 }

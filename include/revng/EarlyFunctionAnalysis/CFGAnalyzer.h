@@ -192,7 +192,20 @@ private:
   /// module
   std::vector<std::pair<uint64_t, uint64_t>> Relro;
 
+  /// The functions the model declared NoReturn before the analysis wrote its
+  /// own results to it, when the analysis set them; otherwise every function
+  /// the model has NoReturn
+  const std::set<MetaAddress> *DeclaredNoReturn = nullptr;
+
 public:
+  /// Take as declared NoReturn only the functions in \p Declared, rather than
+  /// every function the model has NoReturn: detect-abi writes its first run's
+  /// results to the model, and a function that run found NoReturn, for lack
+  /// of callees it found later, would otherwise stay so in the second run
+  void setDeclaredNoReturn(const std::set<MetaAddress> *Declared) {
+    DeclaredNoReturn = Declared;
+  }
+
   CFGAnalyzer(llvm::Module &M,
               RootFunction &Root,
               const CSVGlobals &Globals,
