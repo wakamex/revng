@@ -1390,13 +1390,9 @@ CFGAnalyzer::milkInfo(const MetaAddress &Address,
   // return: the declaration comes from the user or an importer, which knows,
   // as for MSVC's __report_gsfailure, that the process ends in a call the
   // analysis sees return, such as TerminateProcess
-  const model::Function *Model = Binary->Functions().tryGet(Address);
-  bool Declared = DeclaredNoReturn != nullptr ?
-                    DeclaredNoReturn->contains(Address) :
-                    Model != nullptr
-                      and Model->Attributes()
-                            .contains(model::FunctionAttribute::NoReturn);
-  if (Declared) {
+  if (const model::Function *Model = Binary->Functions().tryGet(Address);
+      Model
+      and Model->Attributes().contains(model::FunctionAttribute::NoReturn)) {
     Attributes.erase(model::FunctionAttribute::HasOneBrokenReturn);
     Attributes.insert(model::FunctionAttribute::NoReturn);
   }
