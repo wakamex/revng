@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+
 //
 // This file is distributed under the MIT License. See LICENSE.md for details.
 //
@@ -43,13 +45,21 @@ private:
   static unsigned IndentLevel;
 
 public:
+  /// When set, an enabled logger writes only on a thread whose `Focused` is
+  /// set: an analysis of a whole program can log its work on a few chosen
+  /// parts, such as some functions, rather than on all of them
+  static inline std::atomic<bool> FocusOnly = false;
+  static inline thread_local bool Focused = false;
+
   Logger(llvm::StringRef Name) : Name(Name), Enabled(false) { init(); }
 
   void indent(unsigned Level = 1);
   void unindent(unsigned Level = 1);
   void setIndentation(unsigned Level);
 
-  bool isEnabled() const { return Enabled; }
+  bool isEnabled() const {
+    return Enabled and (Focused or not FocusOnly.load(std::memory_order_relaxed));
+  }
   llvm::StringRef name() const { return Name; }
   // TODO: allow optional description
   llvm::StringRef description() const { return ""; }

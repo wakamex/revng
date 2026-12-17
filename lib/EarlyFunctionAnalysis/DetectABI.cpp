@@ -162,6 +162,37 @@ static opt<unsigned> WorkerDelay("detect-abi-worker-delay",
                                  init(0));
 
 static Logger Log("detect-abi");
+
+/// The debug logs of a whole program's ABI detection are too large to keep;
+/// with this option they cover only the analyses of the functions listed
+static llvm::cl::list<std::string>
+  LogOnly("detect-abi-log-only",
+          llvm::cl::desc("Write the debug logs of detect-abi only while "
+                         "analyzing the functions at these addresses, such "
+                         "as 0x141e3bd00"),
+          llvm::cl::CommaSeparated);
+
+/// While alive, focuses the debug logs on this thread on the function at the
+/// given entry, if -detect-abi-log-only lists it
+class LogFocus {
+  bool Old = Logger::Focused;
+
+public:
+  explicit LogFocus(const MetaAddress &Entry) {
+    static const std::set<uint64_t> Listed = [] {
+      std::set<uint64_t> Result;
+      for (const std::string &Address : LogOnly)
+        Result.insert(std::stoull(Address, nullptr, 0));
+      if (not Result.empty())
+        Logger::FocusOnly = true;
+      return Result;
+    }();
+    Logger::Focused = Listed.contains(Entry.address());
+  }
+  ~LogFocus() { Logger::Focused = Old; }
+  LogFocus(const LogFocus &) = delete;
+  LogFocus &operator=(const LogFocus &) = delete;
+};
 static Logger ReuseLog("detect-abi-reuse");
 
 struct Changes {
@@ -609,6 +640,7 @@ void DetectABI::computeApproximateCallGraph() {
 FunctionSummary
 DetectABI::analyzeKnowingReturns(const MetaAddress &Entry,
                                  PreliminaryAnalysisInputs *Inputs) {
+  LogFocus Focus(Entry);
   return knowingReturns(Entry, Analyzer.analyze(Entry, Inputs));
 }
 
@@ -1427,6 +1459,7 @@ void DetectABI::applyABIDeductions() {
   }
 
   for (const model::Function &Function : Binary->Functions()) {
+    LogFocus Focus(Function.Entry());
     auto &Summary = Oracle.getLocalFunction(Function.Entry());
 
     bool HasUnknownCallers = UnknownCallers.contains(Function.Entry());
@@ -2174,6 +2207,7 @@ static void forgetNonFunctionCallees(efa::RUAResults &Results,
 
 Changes DetectABI::runAnalyses(MetaAddress EntryAddress,
                                OutlinedFunction &OutlinedFunction) {
+  LogFocus Focus(EntryAddress);
   using namespace llvm;
   using llvm::BasicBlock;
 
