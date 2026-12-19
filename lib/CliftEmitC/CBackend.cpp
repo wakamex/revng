@@ -25,6 +25,8 @@ using namespace clift;
 /// ATF32 and ATF64 for floats. The offset may be computed, as an element's,
 /// `AT32(p, i * 24LL)`. The address alone, `(generic32_t *) ((generic8_t *) p +
 /// 0x78LL)`, prints as `ADDR32(p, 0x78)`, which expands to that typed pointer.
+/// Values of other types name theirs: `AT(int32_t, p, 0x40)` and
+/// `ADDR(union_7, p, 0x78)`.
 static llvm::cl::opt<bool> OffsetAccessMacros("c-offset-access-macros",
                                               llvm::cl::desc("Print loads and "
                                                              "stores at a "
@@ -41,13 +43,16 @@ namespace {
 /// The parts of a pointer at a byte offset from another
 struct OffsetAccess {
   std::string Macro;
+  /// The type of the value there, when the macro's name does not give it
+  mlir::Type Type;
   mlir::Value Base;
   mlir::Value Offset;
 };
 
 /// `(T *) ((generic8_t *) Base + Offset)`, or `(T *) (Base + Offset)` for a
-/// `Base` that already points to bytes, with T a generic integer or a float,
-/// named \p Prefix followed by T's kind and width, such as AT32 or ADDRF64
+/// `Base` that already points to bytes. For a generic integer or a float the
+/// macro is named \p Prefix followed by T's kind and width, such as AT32 or
+/// ADDRF64; any other T but an array or a function is an argument of \p Prefix
 static std::optional<OffsetAccess> matchOffsetPointer(CastOpInterface Cast,
                                                       llvm::StringRef Prefix) {
   if (not Cast)
@@ -56,19 +61,17 @@ static std::optional<OffsetAccess> matchOffsetPointer(CastOpInterface Cast,
   if (not Pointer)
     return std::nullopt;
   mlir::Type Pointee = unwrapTypedefs(Pointer.getPointeeType());
-  llvm::StringRef Kind;
-  uint64_t Size = 0;
+  std::string Suffix;
   if (auto Integer = mlir::dyn_cast<IntegerType>(Pointee);
       Integer and Integer.getKind() == IntegerKind::Generic) {
-    Size = Integer.getSize();
-    if (Size != 1 and Size != 2 and Size != 4 and Size != 8)
-      return std::nullopt;
+    uint64_t Size = Integer.getSize();
+    if (Size == 1 or Size == 2 or Size == 4 or Size == 8)
+      Suffix = std::to_string(Size * 8);
   } else if (auto Float = mlir::dyn_cast<FloatType>(Pointee)) {
-    Kind = "F";
-    Size = Float.getSize();
-    if (Size != 4 and Size != 8)
-      return std::nullopt;
-  } else {
+    uint64_t Size = Float.getSize();
+    if (Size == 4 or Size == 8)
+      Suffix = "F" + std::to_string(Size * 8);
+  } else if (mlir::isa<ArrayType, FunctionType>(Pointee)) {
     return std::nullopt;
   }
   if (isConst(Pointer.getPointeeType()))
@@ -86,8 +89,10 @@ static std::optional<OffsetAccess> matchOffsetPointer(CastOpInterface Cast,
   mlir::Value Base = Add.getPointer();
   if (auto BaseCast = Base.getDefiningOp<CastOpInterface>())
     Base = BaseCast.getValue();
-  std::string Macro = (Prefix + Kind + llvm::Twine(Size * 8)).str();
-  return OffsetAccess{ std::move(Macro), Base, Add.getOffset() };
+  return OffsetAccess{ (Prefix + Suffix).str(),
+                       Suffix.empty() ? Pointer.getPointeeType() : mlir::Type(),
+                       Base,
+                       Add.getOffset() };
 }
 
 /// `*(T *) ((generic8_t *) Base + Offset)`, printed as AT32 and the like
@@ -590,6 +595,11 @@ public:
   RecursiveCoroutine<void> emitOffsetMacro(OffsetAccess Access) {
     Tokens.emitMacro(Access.Macro);
     Tokens.emitOperator(CTE::Operator::LeftParenthesis);
+    if (Access.Type) {
+      emitType(Access.Type);
+      Tokens.emitPunctuator(CTE::Punctuator::Comma);
+      Tokens.emitSpace();
+    }
     CurrentPrecedence = OperatorPrecedence::Comma;
     rc_recur emitExpression(Access.Base);
     Tokens.emitPunctuator(CTE::Punctuator::Comma);

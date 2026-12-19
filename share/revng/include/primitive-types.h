@@ -249,6 +249,8 @@ extern void const *undef_value(size_t size);
 #define AT64(p, k) (*(generic64_t *) ((generic8_t *) (p) + (k)))
 #define ATF32(p, k) (*(float32_t *) ((generic8_t *) (p) + (k)))
 #define ATF64(p, k) (*(float64_t *) ((generic8_t *) (p) + (k)))
+// The same for a value of any other type: AT(int32_t, p, 0x40)
+#define AT(T, p, k) (*(T *) ((generic8_t *) (p) + (k)))
 
 // The addresses of such values: ADDR32(p, 0x40) is
 // `(generic32_t *) ((generic8_t *) p + 0x40)`
@@ -258,3 +260,4 @@ extern void const *undef_value(size_t size);
 #define ADDR64(p, k) ((generic64_t *) ((generic8_t *) (p) + (k)))
 #define ADDRF32(p, k) ((float32_t *) ((generic8_t *) (p) + (k)))
 #define ADDRF64(p, k) ((float64_t *) ((generic8_t *) (p) + (k)))
+#define ADDR(T, p, k) ((T *) ((generic8_t *) (p) + (k)))

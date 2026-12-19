@@ -328,6 +328,20 @@ const std::set<llvm::StringRef> ReservedKeywords = {
   "__typeof__",
   "bit_cast",
   "static_assert_typedef",
+  "AT8",
+  "AT16",
+  "AT32",
+  "AT64",
+  "ATF32",
+  "ATF64",
+  "AT",
+  "ADDR8",
+  "ADDR16",
+  "ADDR32",
+  "ADDR64",
+  "ADDRF32",
+  "ADDRF64",
+  "ADDR",
 };
 
 /// Returns `true` iff the identifier is exactly the given prefix + a decimal

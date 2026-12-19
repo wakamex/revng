@@ -6,8 +6,8 @@
 // a pointer, `*(generic32_t *) ((generic8_t *) p + 0x40UL)`, prints as
 // `AT32(p, 0x40)`, a macro of the runtime header expanding to the same
 // expression: a float is ATF32, a negative offset stays negative, a base that
-// already points to bytes needs no cast, and a type the macros do not name
-// keeps the cast. The offset may be computed, `AT32(p, i * 24UL)`, and the
+// already points to bytes needs no cast, and another type is an argument, as in
+// `AT(int32_t, p, 0x10)` and `ADDR(s, p, 0x20)`. The offset may be computed, `AT32(p, i * 24UL)`, and the
 // address alone, `(generic32_t *) ((generic8_t *) p + 0x78UL)` used other than
 // through `*`, prints as `ADDR32(p, 0x78)`. Without the option the casts are
 // printed.
@@ -85,7 +85,8 @@ module attributes {clift.module} {
       clift.yield %4 : !float32_t
     }
 
-    // CHECK: *(int32_t *) ((generic8_t *) p + 0x10UL);
+    // CHECK: AT(int32_t, p, 0x10);
+    // CAST: *(int32_t *) ((generic8_t *) p + 0x10UL);
     clift.expr {
       %0 = clift.bitcast %p : !s$ptr -> !generic8_t$ptr
       %1 = clift.imm 16 {clift.radix = 16 : ui32} : !generic64_t
@@ -115,6 +116,17 @@ module attributes {clift.module} {
       %3 = clift.bitcast %2 : !generic8_t$ptr -> !generic32_t$ptr
       %4 = clift.assign %q, %3 : !generic32_t$ptr
       clift.yield %4 : !generic32_t$ptr
+    }
+
+    // CHECK: p = ADDR(s, p, 0x20);
+    // CAST: p = (s *) ((generic8_t *) p + 0x20UL);
+    clift.expr {
+      %0 = clift.bitcast %p : !s$ptr -> !generic8_t$ptr
+      %1 = clift.imm 32 {clift.radix = 16 : ui32} : !generic64_t
+      %2 = clift.ptr_add %0, %1 : (!generic8_t$ptr, !generic64_t)
+      %3 = clift.bitcast %2 : !generic8_t$ptr -> !s$ptr
+      %4 = clift.assign %p, %3 : !s$ptr
+      clift.yield %4 : !s$ptr
     }
   }
 }
