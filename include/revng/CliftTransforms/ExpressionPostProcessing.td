@@ -16,7 +16,7 @@ def NegativeImmediatePattern
   : Pat<(Clift_ImmediateOp:$res $value),
         (Clift_NegOp (Clift_ImmediateOp (makeInteger (NativeCodeCall<[{ negateIntegerValue($0.getValue()) }]> $value)),
                                         (returnType $res))),
-        [(Constraint<CPred<[{ isNegativeImmediateValue($0.getValue()) }]>> $value)]>;
+        [(Constraint<CPred<[{ isNegativeImmediate($0) }]>> $res)]>;
 
 //===-------------------------- Cast elimination --------------------------===//
 

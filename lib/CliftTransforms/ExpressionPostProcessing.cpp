@@ -21,8 +21,22 @@ using namespace clift;
 namespace {
 namespace expression_post_processing {
 
-static bool isNegativeImmediateValue(llvm::APInt Value) {
-  return Value.isSignBitSet() and not Value.isMinSignedValue();
+/// Whether the immediate \p Value reads better as the negation of another. A
+/// byte or a 16-bit word with its top bit set is usually a code or a flag, such
+/// as the error code 199, unless it is all ones or a term of some arithmetic
+static bool isNegativeImmediate(mlir::Value Value) {
+  auto Immediate = Value.getDefiningOp<ImmediateOp>();
+  llvm::APInt Bits = Immediate.getValue();
+  if (not Bits.isSignBitSet() or Bits.isMinSignedValue())
+    return false;
+
+  auto Type = clift::unwrapped_dyn_cast<IntegerType>(Immediate.getType());
+  if (not Type or Type.isSigned() or Type.getSize() > 2 or Bits.isAllOnes())
+    return true;
+
+  return llvm::any_of(Value.getUsers(), [](mlir::Operation *User) {
+    return mlir::isa<AddOp, SubOp, MulOp, PtrAddOp, BitwiseAndOp>(User);
+  });
 }
 
 static llvm::APInt negateIntegerValue(llvm::APInt Value) {
@@ -232,6 +246,30 @@ struct UnionAssignBitCastPattern : mlir::OpRewritePattern<AssignOp> {
     if (Member->Type != Value.getType())
       Value = Rewriter.create<BitCastOp>(Op.getLoc(), Member->Type, Value);
     Rewriter.replaceOpWithNewOp<AssignOp>(Op, Member->Type, Access, Value);
+    Rewriter.eraseOp(Cast);
+    return mlir::success();
+  }
+};
+
+/// The conversion of a call's result nothing reads, as in
+/// `(generic64_t) f(x);`, is dropped
+struct IgnoredResultCastPattern : mlir::OpRewritePattern<YieldOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  mlir::LogicalResult matchAndRewrite(YieldOp Op,
+                                      mlir::PatternRewriter &Rewriter) const
+    override {
+    if (not mlir::isa<ExpressionStatementOp>(Op->getParentOp()))
+      return mlir::failure();
+    auto Cast = Op.getValue().getDefiningOp<CastOpInterface>();
+    if (not Cast or not Cast->hasOneUse())
+      return mlir::failure();
+    mlir::Value Converted = Cast.getValue();
+    while (auto Inner = Converted.getDefiningOp<CastOpInterface>())
+      Converted = Inner.getValue();
+    if (not Converted.getDefiningOp<CallOp>())
+      return mlir::failure();
+    Rewriter.replaceOpWithNewOp<YieldOp>(Op, Cast.getValue());
     Rewriter.eraseOp(Cast);
     return mlir::success();
   }
@@ -481,6 +519,7 @@ struct ExpressionPostProcessingPass
                                                               LogicalAndOp>,
             expression_post_processing::PtrAddNegatedImmediatePattern,
             expression_post_processing::FloatLoadBitCastPattern,
+            expression_post_processing::IgnoredResultCastPattern,
             expression_post_processing::UnionReadBitCastPattern,
             expression_post_processing::UnionAssignBitCastPattern>(Context);
     {

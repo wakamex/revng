@@ -9,7 +9,9 @@
 // bits reads `x & ~0x2000400U` rather than `x & -33555457U`. Other uses keep
 // the negation. A const operand leaves the result non-const. A pointer plus an
 // unsigned offset with the sign bit set, which a C compiler may take as never
-// wrapping, becomes a pointer minus the offset's negation.
+// wrapping, becomes a pointer minus the offset's negation. A byte or a 16-bit word
+// with the top bit set is usually a code, so 199 stays 199 unless it is added
+// to something; all ones stays -1.
 
 // RUN: %root/bin/revng clift-opt %s --post-process-expressions | FileCheck %s
 
@@ -28,6 +30,29 @@
 
 module attributes {clift.module} {
   clift.func @f<!f>(%arg0 : !uint32_t) -> !void {
+    %byte = clift.local : !uint8_t
+    // The dump prints immediates signed, the C by their type: `199U`
+    // CHECK: [[CODE:%[A-Za-z0-9]+]] = clift.imm -57 : !uint8_t
+    // CHECK: clift.assign %{{[A-Za-z0-9]+}}, [[CODE]] : !uint8_t
+    clift.expr {
+      %0 = clift.imm 199 : !uint8_t
+      %1 = clift.assign %byte, %0 : !uint8_t
+      clift.yield %1 : !uint8_t
+    }
+    // CHECK: [[ONES:%[A-Za-z0-9]+]] = clift.imm 1 : !uint8_t
+    // CHECK: clift.neg [[ONES]] : !uint8_t
+    clift.expr {
+      %0 = clift.imm 255 : !uint8_t
+      %1 = clift.assign %byte, %0 : !uint8_t
+      clift.yield %1 : !uint8_t
+    }
+    // CHECK: [[TERM:%[A-Za-z0-9]+]] = clift.imm 57 : !uint8_t
+    // CHECK: clift.sub %{{[A-Za-z0-9]+}}, [[TERM]] : !uint8_t
+    clift.expr {
+      %0 = clift.imm 199 : !uint8_t
+      %1 = clift.add %byte, %0 : !uint8_t
+      clift.yield %1 : !uint8_t
+    }
     // CHECK: clift.expr {
     clift.expr {
       // CHECK: [[ID:%[A-Za-z0-9]+]] = clift.imm 852643 {clift.radix = 16 : {{[a-z0-9]+}}} : !uint32_t
