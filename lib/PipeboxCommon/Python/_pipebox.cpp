@@ -248,6 +248,18 @@ NB_MODULE(_pipebox, m) {
     .def("children", &Model::children)
     .def("aliases", &Model::aliases)
     .def("resolve_alias", &Model::resolveAlias)
+    .def("binaries",
+         [](const Model &Handle) {
+           // The index, hash, canonical path and size of each input file
+           nanobind::list Result;
+           for (const model::BinaryIdentifier &File :
+                Handle.get()->Binaries())
+             Result.append(nanobind::make_tuple(File.Index(),
+                                                File.Hash(),
+                                                File.CanonicalPath(),
+                                                File.Size()));
+           return Result;
+         })
     .def("clone", &Model::clone)
     .def("serialize",
          [](Model &Handle) {
