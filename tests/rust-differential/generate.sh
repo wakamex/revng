@@ -101,6 +101,20 @@ if result.returncode and missing:
         argv[argv.index("-o"):argv.index("-o")] = [extra]
         result = subprocess.run(argv, capture_output=True, text=True)
         print("compiled from the helper bitcode:", " ".join(extract))
+    # QEMU's softfloat comparisons are inline, so the bitcode may hold no copy of one the C calls: define those here
+    relations = {"eq": "x == y", "le": "x <= y", "lt": "x < y", "unordered": "x != x || y != y"}
+    compare = {m: re.fullmatch(r"(float(32|64))_(eq|le|lt|unordered)(_quiet)?", m) for m in missing if m not in defined}
+    compare = {m: match for m, match in compare.items() if match}
+    if compare:
+        source = prelude + "".join(
+            f"uint8_t {m}(uint{w}_t a, uint{w}_t b, void *status) {{ {t}_t x = from_bits_{t}_t(a), y = from_bits_{t}_t(b); "
+            f"(void)status; return {relations[r]}; }}\n" for m, (t, w, r, _) in ((m, g.groups()) for m, g in compare.items()))
+        open(f"{out}/float-comparisons.c", "w").write(source)
+        comparisons = f"{out}/float-comparisons.o"
+        subprocess.run([argv[0], "-c", "-fPIC", "-O1", "-w", f"{out}/float-comparisons.c", "-o", comparisons], check=True)
+        argv[argv.index("-o"):argv.index("-o")] = [comparisons]
+        result = subprocess.run(argv, capture_output=True, text=True)
+        print("defined by the harness:", " ".join(compare))
 print("stubbed wrappers:", " ".join(names) or "none")
 if result.returncode:
     print("\n".join(l for l in result.stderr.splitlines() if "undefined reference" in l or "error" in l)[:3000])
