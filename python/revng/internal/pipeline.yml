@@ -416,7 +416,7 @@ branches:
             - strip-dead-prototypes
             - inline-segment-global-getters
       - pipe: emit-function-pointers
-        arguments: [llvm-functions]
+        arguments: [binaries-container, llvm-functions]
       - savepoint: segregate-stack-accesses
         containers: [llvm-functions]
         artifacts:
