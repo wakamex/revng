@@ -11,11 +11,11 @@ export ORCHESTRA
 name=$1; R=$2; tag=$(basename "$(dirname "$(dirname "$(dirname "$(dirname "$R")")")")")
 out=$D/out-$name-$tag; rm -rf "$out"
 # QEMU helpers the recovered C calls that the support objects do not define
-$D/extra_helpers.sh "$R" $D/extra-helpers-$tag.o helper_cc_compute_c helper_cc_compute_all helper_packsswb_xmm
+$D/extra_helpers.sh "$R" $D/extra-helpers-$name-$tag.o helper_cc_compute_c helper_cc_compute_all helper_packsswb_xmm
 PYTHONPATH=$S $ORCHESTRA/bin/python3 $D/run_revng_control.py \
   $D/$name.so "$out" --revng "$R" --cc "$(which clang)" --intrinsic-wrappers \
   --link $S/revng_runtime_library.c --link $S/tcg-with-data.o --link $S/revng_runtime_traps.c \
-  --link $D/imports.c --link $D/extra-helpers-$tag.o
+  --link $D/imports.c --link $D/extra-helpers-$name-$tag.o
 # The harness initializes segments only from a prepared model and does not define helper wrappers: relink with the
 # segments' bytes and the stubs, whether or not the harness's own link succeeded
 python3 $D/segment_init.py "$out/project/revng.yml" $D/$name.so "$out/segment-init.c" && python3 - "$out" "$R" "$D" "$tag" <<'PY'
