@@ -124,9 +124,12 @@ public:
     HandleMap(VariadicRegisters, Other.VariadicRegisters);
 
     for (auto &[OtherBlockID, OtherResults] : Other.CallSites) {
-      HandleMap(CallSites[OtherBlockID].ArgumentsRegisters,
+      CallSiteResults &ThisResults = CallSites[OtherBlockID];
+      if (OtherResults.CalleeAddress.isValid())
+        ThisResults.CalleeAddress = OtherResults.CalleeAddress;
+      HandleMap(ThisResults.ArgumentsRegisters,
                 OtherResults.ArgumentsRegisters);
-      HandleMap(CallSites[OtherBlockID].ReturnValuesRegisters,
+      HandleMap(ThisResults.ReturnValuesRegisters,
                 OtherResults.ReturnValuesRegisters);
     }
   }

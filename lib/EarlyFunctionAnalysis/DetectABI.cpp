@@ -390,6 +390,16 @@ private:
                              OpaqueRegisterUser &Clobberer);
   void applyABIDeductions();
 
+  /// Under the Microsoft x64 ABI a function returns in `rax` or in `xmm0`,
+  /// never in both.
+  ///
+  /// \param Returned the registers each function may return a value in
+  ///
+  /// \return for each function that may return in both, the registers to drop,
+  ///         if the calls to it show which one it returns in
+  std::map<MetaAddress, CSVSet>
+  surplusReturnRegisters(const std::map<MetaAddress, CSVSet> &Returned) const;
+
   /// \return the registers any of \p CSVs belongs to
   abi::Definition::RegisterSet registersOf(const CSVSet &CSVs) const;
 
@@ -1423,6 +1433,82 @@ CSVSet DetectABI::deducedReturnValues(const CSVSet &Registers) const {
   return Registers;
 }
 
+std::map<MetaAddress, CSVSet>
+DetectABI::surplusReturnRegisters(const std::map<MetaAddress, CSVSet> &Returned)
+  const {
+  std::map<MetaAddress, CSVSet> Result;
+  if (Binary->DefaultABI() != model::ABI::Microsoft_x86_64)
+    return Result;
+
+  CSVSet General = csvsOf({ model::Register::rax_x86_64 });
+  CSVSet Vector = csvsOf({ model::Register::zmm0_x86_64 });
+  auto Intersects = [](const CSVSet &LHS, const CSVSet &RHS) {
+    return llvm::any_of(LHS, [&](auto *CSV) { return RHS.contains(CSV); });
+  };
+
+  std::set<MetaAddress> Undecided;
+  for (const auto &[Entry, CSVs] : Returned)
+    if (Intersects(CSVs, General) and Intersects(CSVs, Vector))
+      Undecided.insert(Entry);
+
+  // A call after which only one of the two is read votes for it. After one in a
+  // function that itself seems to return both, both are live only because it
+  // returns them: it votes once it is known which one that function returns in.
+  // So each round decides the callees of those the previous one decided.
+  struct Call {
+    MetaAddress Caller;
+    bool ReadsGeneral;
+    bool ReadsVector;
+  };
+  std::map<MetaAddress, std::vector<Call>> Calls;
+  for (const model::Function &Caller : Binary->Functions()) {
+    const auto &Results = Oracle.getLocalFunction(Caller.Entry()).ABIResults;
+    for (const auto &[_, Site] : Results.CallSites)
+      if (Undecided.contains(Site.CalleeAddress))
+        Calls[Site.CalleeAddress]
+          .push_back({ Caller.Entry(),
+                       Intersects(Site.ReturnValuesRegisters, General),
+                       Intersects(Site.ReturnValuesRegisters, Vector) });
+  }
+
+  bool Changed = true;
+  while (Changed) {
+    Changed = false;
+    std::map<MetaAddress, CSVSet> Round;
+    for (const MetaAddress &Entry : Undecided) {
+      int64_t Balance = 0;
+      for (const Call &Site : Calls[Entry]) {
+        bool ReadsGeneral = Site.ReadsGeneral;
+        bool ReadsVector = Site.ReadsVector;
+        if (ReadsGeneral and ReadsVector) {
+          auto It = Result.find(Site.Caller);
+          if (It == Result.end())
+            continue;
+          ReadsGeneral = not Intersects(It->second, General);
+          ReadsVector = not ReadsGeneral;
+        }
+        Balance += int64_t(ReadsGeneral) - int64_t(ReadsVector);
+      }
+
+      if (Balance != 0)
+        Round[Entry] = Balance > 0 ? Vector : General;
+    }
+
+    for (auto &[Entry, Surplus] : Round) {
+      revng_log(Log,
+                Entry.toString() << " returns in "
+                                 << (Intersects(Surplus, Vector) ? "rax" :
+                                                                   "xmm0")
+                                 << " only");
+      Undecided.erase(Entry);
+      Result[Entry] = std::move(Surplus);
+      Changed = true;
+    }
+  }
+
+  return Result;
+}
+
 // TODO: drop this.
 // Since function type conversion is capable of handling the holes
 // internally, there's not much reason to push such invasive changes
@@ -1458,17 +1544,26 @@ void DetectABI::applyABIDeductions() {
           ReadAfterUnknownCalls.insert(CSV);
   }
 
+  std::map<MetaAddress, CSVSet> AllReturned;
   for (const model::Function &Function : Binary->Functions()) {
-    LogFocus Focus(Function.Entry());
     auto &Summary = Oracle.getLocalFunction(Function.Entry());
-
     bool HasUnknownCallers = UnknownCallers.contains(Function.Entry());
     const CSVSet &Read = Summary.ABIResults.ReadReturnValuesRegisters;
-    CSVSet Returned;
+    CSVSet &Returned = AllReturned[Function.Entry()];
     for (auto *CSV : Summary.ABIResults.ReturnValuesRegisters)
       if (not VectorCSVs.contains(CSV) or Read.contains(CSV)
           or (HasUnknownCallers and ReadAfterUnknownCalls.contains(CSV)))
         Returned.insert(CSV);
+  }
+
+  for (const auto &[Entry, Surplus] : surplusReturnRegisters(AllReturned))
+    for (auto *CSV : Surplus)
+      AllReturned.at(Entry).erase(CSV);
+
+  for (const model::Function &Function : Binary->Functions()) {
+    LogFocus Focus(Function.Entry());
+    auto &Summary = Oracle.getLocalFunction(Function.Entry());
+    const CSVSet &Returned = AllReturned.at(Function.Entry());
 
     auto Arguments = registersOf(Summary.ABIResults.ArgumentsRegisters);
     auto RValues = registersOf(Returned);

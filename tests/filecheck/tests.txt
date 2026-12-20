@@ -515,6 +515,7 @@ detect-abi/dynamic-function-stub-prototype.S
 detect-abi/import-double-argument.S
 detect-abi/indirect-call-site-prototype.S
 detect-abi/indirect-call-stack-arguments.S
+detect-abi/microsoft-one-return-register.S
 detect-abi/model-noreturn.S
 detect-abi/indirect-call-vector-scratch.S
 detect-abi/loop-computed-return.S
