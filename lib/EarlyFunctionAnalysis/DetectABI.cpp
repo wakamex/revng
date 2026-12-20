@@ -1528,6 +1528,9 @@ void DetectABI::applyABIDeductions() {
   for (auto Register : ABI.FloatReturnValueRegisters())
     VectorReturnValues.insert(Register);
   CSVSet VectorCSVs = csvsOf(VectorReturnValues);
+  abi::Definition::RegisterSet GeneralReturnValues;
+  for (auto Register : ABI.GeneralPurposeReturnValueRegisters())
+    GeneralReturnValues.insert(Register);
   CSVSet ReadAfterUnknownCalls;
   for (const model::Function &Function : Binary->Functions()) {
     auto &Summary = Oracle.getLocalFunction(Function.Entry());
@@ -1544,6 +1547,7 @@ void DetectABI::applyABIDeductions() {
           ReadAfterUnknownCalls.insert(CSV);
   }
 
+  CSVSet GeneralCSVs = csvsOf(GeneralReturnValues);
   std::map<MetaAddress, CSVSet> AllReturned;
   for (const model::Function &Function : Binary->Functions()) {
     auto &Summary = Oracle.getLocalFunction(Function.Entry());
@@ -1554,6 +1558,16 @@ void DetectABI::applyABIDeductions() {
       if (not VectorCSVs.contains(CSV) or Read.contains(CSV)
           or (HasUnknownCallers and ReadAfterUnknownCalls.contains(CSV)))
         Returned.insert(CSV);
+
+    // A function with callers the binary does not show returns the general
+    // purpose register it leaves written, but where the callers it shows read
+    // its result from a vector register and none reads a general purpose one,
+    // what it left there, such as the address of its tail call, is no result
+    auto IsRead = [&Read](auto *CSV) { return Read.contains(CSV); };
+    if (HasUnknownCallers and llvm::any_of(VectorCSVs, IsRead)
+        and llvm::none_of(GeneralCSVs, IsRead))
+      for (auto *CSV : GeneralCSVs)
+        Returned.erase(CSV);
   }
 
   for (const auto &[Entry, Surplus] : surplusReturnRegisters(AllReturned))

@@ -15,6 +15,9 @@
 # functions return through memory the call did not provide. `slow` copies all
 # of xmm0 with `movapd`, so the functions and the call take 16 bytes of it,
 # which no C type passes in one vector register: they keep raw prototypes.
+# `resolver` leaves the address it jumps to in a register and has callers the
+# binary does not show, but the callers it shows read xmm0: it returns xmm0
+# only, like the call, and not a struct of rax and xmm0.
 #
 # RUN: clang --target=x86_64-unknown-linux-gnu -c -fPIE %s -o %t.o
 # RUN: ld.lld -pie -s --build-id=none --eh-frame-hdr -z relro -e entry %t.o -o %t
@@ -24,6 +27,7 @@
 # CHECK: float64_t var_{{[0-9]+}} = bit_cast(float64_t, function_0x{{[0-9a-f]+}}_Code_x86_64(bit_cast(generic64_t, var_{{[0-9]+}}), bit_cast(generic64_t, var_{{[0-9]+}}), bit_cast(generic64_t, (float64_t) (int64_t) argument_2)));
 # CHECK: generic64_t function_0x{{[0-9a-f]+}}_Code_x86_64(generic128_t register_zmm0 _REG(zmm0_x86_64), generic64_t register_zmm1 _REG(zmm1_x86_64), generic64_t register_zmm2 _REG(zmm2_x86_64)) {
 # CHECK-NEXT: generic64_t var_0 = ((rawfunction_{{[0-9]+}} *) {{.+}})(register_zmm0, register_zmm1, register_zmm2);
+# CHECK-NOT: artificial_struct
 
 .text
 .globl entry
@@ -62,11 +66,11 @@ resolver:
   .cfi_startproc
   mov feature(%rip), %eax
   lea fast(%rip), %rcx
-  lea slow(%rip), %rdx
   test %eax, %eax
-  cmovne %rcx, %rdx
-  mov %rdx, slot(%rip)
-  jmp *%rdx
+  lea slow(%rip), %rax
+  cmovne %rcx, %rax
+  mov %rax, slot(%rip)
+  jmp *%rax
   .cfi_endproc
 .size resolver, .-resolver
 
