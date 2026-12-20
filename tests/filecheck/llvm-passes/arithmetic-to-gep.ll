@@ -760,3 +760,24 @@ define i32 @global_address_base(ptr %slot) {
 !3001 = !{ !20, !21 }
 ; 2-args: non-pointer return, first operand is a pointer
 !3002 = !{ !0, !22 }
+
+; A call site has a prototype of its own, different from the callee's, when a
+; pointer the program calls is found to be a function: what the call carries
+; says what it returns, not what the callee's does. This one returns 16 bytes
+; that are no pointer, and used to fail an assertion.
+;
+; CHECK-LABEL: define i64 @call_site_prototype
+; CHECK: call [16 x i8] @returns_pointer(i64 %a)
+; CHECK-NOT: getelementptr
+; CHECK: ret i64
+define i64 @call_site_prototype (i64 %a) {
+  %bytes = alloca [16 x i8]
+  %result = call [16 x i8] @returns_pointer(i64 %a), !revng.pointers !3003
+  store [16 x i8] %result, ptr %bytes
+  ret i64 %a
+}
+declare !revng.pointers !3004 i64 @returns_pointer(i64)
+!23 = !{ i1 false }
+!24 = !{ i1 true }
+!3003 = !{ !23, !23 }
+!3004 = !{ !24, !23 }

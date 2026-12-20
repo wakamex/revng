@@ -170,11 +170,14 @@ static bool returnsModelPointer(const llvm::Function *F) {
 }
 
 static bool returnsModelPointer(const llvm::CallInst *Call) {
-  if (const llvm::Function *Callee = getCallee(Call))
-    return returnsModelPointer(Callee);
-
+  // As for arguments, a call site can have a prototype of its own, different
+  // from the one of the callee: what the call carries describes what it returns
   std::optional<llvm::SmallVector<bool>>
     PointerReturnValues = getPointerValuesMetadata(Call);
+  if (not PointerReturnValues.has_value())
+    if (const llvm::Function *Callee = getCallee(Call))
+      return returnsModelPointer(Callee);
+
   // The metadata cannot be missing, because this is an indirect call, and
   // indirect calls can only call llvm::Functions that represent something
   // coming from the binary, hence the metadata must be there.
@@ -197,11 +200,12 @@ static bool isNthReturnValueModelPointer(const llvm::Function *F,
 
 static bool isNthReturnValueModelPointer(const llvm::CallInst *Call,
                                          unsigned ReturnValueIndex) {
-  if (const llvm::Function *Callee = getCallee(Call))
-    return isNthReturnValueModelPointer(Callee, ReturnValueIndex);
-
   std::optional<llvm::SmallVector<bool>>
     PointerReturnValues = getPointerValuesMetadata(Call);
+  if (not PointerReturnValues.has_value())
+    if (const llvm::Function *Callee = getCallee(Call))
+      return isNthReturnValueModelPointer(Callee, ReturnValueIndex);
+
   // The metadata cannot be missing, because this is an indirect call, and
   // indirect calls can only call llvm::Functions that represent something
   // coming from the binary, hence the metadata must be there.
