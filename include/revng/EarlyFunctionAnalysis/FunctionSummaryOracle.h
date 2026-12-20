@@ -174,6 +174,9 @@ private:
   /// would otherwise alternate between the two forever
   std::set<MetaAddress> FoundReturning;
 
+  /// How many times the final stack offset of a local function changed
+  std::map<MetaAddress, unsigned> StackOffsetChanges;
+
   /// Dynamic functions
   std::map<std::string, FunctionSummary> DynamicFunctions;
 

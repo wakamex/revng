@@ -151,6 +151,10 @@ bool returns(const SortedVector<efa::BasicBlock> &CFG) {
   return false;
 }
 
+/// How many changes of a function's final stack offset have its callers
+/// analyzed again
+static constexpr unsigned MaxStackOffsetChanges = 4;
+
 bool FunctionSummaryOracle::registerLocalFunction(MetaAddress PC,
                                                   FunctionSummary &&New,
                                                   Clobbers How) {
@@ -169,6 +173,7 @@ bool FunctionSummaryOracle::registerLocalFunction(MetaAddress PC,
     const auto NoReturn = model::FunctionAttribute::NoReturn;
     CSVSet OldClobbers = Recorded.ClobberedRegisters;
     bool OldNoReturn = Recorded.Attributes.contains(NoReturn);
+    std::optional<int64_t> OldFSO = Recorded.ElectedFSO;
 
     std::optional<CSVSet> Joined;
     if (How == Clobbers::Exact)
@@ -189,6 +194,16 @@ bool FunctionSummaryOracle::registerLocalFunction(MetaAddress PC,
 
     Changed = New.ClobberedRegisters != OldClobbers
               or New.Attributes.contains(NoReturn) != OldNoReturn;
+
+    // Callers add the final stack offset to the stack pointer after the call: a
+    // caller analyzed with another one does not recognize its own return. The
+    // offsets of functions that call each other may keep moving, so only the
+    // first changes count.
+    if (New.ElectedFSO != OldFSO
+        and StackOffsetChanges[PC] < MaxStackOffsetChanges) {
+      ++StackOffsetChanges[PC];
+      Changed = true;
+    }
     Recorded = std::move(New);
   } else {
     LocalFunctions.emplace(PC, std::move(New));
