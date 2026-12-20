@@ -670,6 +670,7 @@ model/microsoft-stack-arguments.S
 model/microsoft-stack-arguments-without-fields.S
 model/microsoft-stack-arguments-unused-registers.S
 model/microsoft-stack-arguments-after-dynamic-allocation.S
+model/narrow-prototypes-call-site.S
 model/prototype-set-after-use.S
 model/sysv-float-arguments.S
 segment-references/c-strings-outside-code.S

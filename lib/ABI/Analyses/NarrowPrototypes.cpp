@@ -357,17 +357,27 @@ llvm::Error NarrowPrototypes::run(Model &Model,
         }
   }
 
-  // How many functions share each prototype, and prototypes each struct
+  // How many functions share each prototype, which prototypes calls through
+  // pointers use, and how many prototypes share each struct. What a function
+  // reads says nothing about the other functions such a call reaches.
   std::map<const model::TypeDefinition *, unsigned> Users, Returned;
+  std::set<const model::TypeDefinition *> CallSiteTypes;
+  auto CountStruct = [&Returned](const model::TypeDefinition *Prototype) {
+    auto *CABI = llvm::dyn_cast<model::CABIFunctionDefinition>(Prototype);
+    if (CABI != nullptr and not CABI->ReturnType().isEmpty())
+      if (auto *Struct = CABI->ReturnType()->skipToDefinition())
+        ++Returned[Struct];
+  };
   for (model::Function &F : Binary.Functions())
-    if (auto *Prototype = F.prototype()) {
-      if (++Users[Prototype] > 1)
-        continue;
-      if (auto *CABI = llvm::dyn_cast<model::CABIFunctionDefinition>(Prototype))
-        if (not CABI->ReturnType().isEmpty())
-          if (auto *Struct = CABI->ReturnType()->skipToDefinition())
-            ++Returned[Struct];
-    }
+    if (auto *Prototype = F.prototype())
+      if (++Users[Prototype] == 1)
+        CountStruct(Prototype);
+  for (model::Function &F : Binary.Functions())
+    for (model::CallSitePrototype &Site : F.CallSitePrototypes())
+      if (auto *Prototype = Site.prototype())
+        if (CallSiteTypes.insert(Prototype).second
+            and not Users.contains(Prototype))
+          CountStruct(Prototype);
 
   // A copy of a definition of the model, recorded under a new ID
   auto Copy = [&](const model::TypeDefinition &Definition) {
@@ -437,11 +447,12 @@ llvm::Error NarrowPrototypes::run(Model &Model,
     if (ReturnOffsets.empty() and ArgumentIndices.empty() and not DropsArguments)
       continue;
 
-    // A function sharing its prototype or its struct gets copies of its own
+    // A function sharing its prototype, with a function or with a call through
+    // a pointer, or its struct gets copies of its own
     auto *Target = const_cast<model::CABIFunctionDefinition *>(CABI);
     bool CopyStruct = Struct and not ReturnOffsets.empty()
                       and Returned[Struct] > 1;
-    if (Users[CABI] > 1 or CopyStruct) {
+    if (Users[CABI] > 1 or CallSiteTypes.contains(CABI) or CopyStruct) {
       auto &&[Definition, Type] = Copy(*CABI);
       Target = llvm::cast<model::CABIFunctionDefinition>(&Definition);
       F.Prototype() = Type;
