@@ -107,6 +107,12 @@ def CliftDoWhileConditionPromotion : Clift_Pass<"promote-do-while-conditions"> {
   let constructor = "clift::createDoWhileConditionPromotionPass()";
 }
 
+def CliftLoopExitTestMerging : Clift_Pass<"merge-loop-exit-tests"> {
+  let summary = "Merge a test after a loop that jumps back into the loop with "
+                "the test that leaves the loop.";
+  let constructor = "clift::createLoopExitTestMergingPass()";
+}
+
 def CliftExpressionPostProcessing : Clift_Pass<"post-process-expressions"> {
   let summary = "Post process Clift expressions";
   let constructor = "clift::createExpressionPostProcessingPass()";

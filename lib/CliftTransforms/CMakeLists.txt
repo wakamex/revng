@@ -21,6 +21,7 @@ revng_add_library_internal(
   LabelMerging.cpp
   Legalization.cpp
   LoopDetection.cpp
+  LoopExitTestMerging.cpp
   PatternRewriter.cpp
   PromoteBreakContinue.cpp
   RewriteHelpers.cpp

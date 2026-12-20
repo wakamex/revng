@@ -561,6 +561,7 @@ branches:
             - promote-do-while-conditions
             - canonicalize
             - hoist-terminal-branches
+            - merge-loop-exit-tests
             - simplify-boolean-negations
 
             # == Context-sensitive post-processing phase ==

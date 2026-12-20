@@ -459,6 +459,7 @@ clift/statement-rewrites/trivial-return-elimination-loop.mlir
 clift/statement-rewrites/trivial-return-elimination.mlir
 clift/statement-rewrites/variable-initializer-hoisting-with-self-assignment.mlir
 clift/statement-rewrites/variable-initializer-hoisting.mlir
+clift/statement-rewrites/loop-exit-test-merging.mlir
 clift/statement-rewrites/while-conversion-with-empty-else.mlir
 clift/statement-rewrites/while-conversion-with-empty-then.mlir
 clift/statement-rewrites/while-conversion-with-hoisted-else.mlir
