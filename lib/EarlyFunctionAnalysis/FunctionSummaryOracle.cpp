@@ -151,6 +151,19 @@ bool returns(const SortedVector<efa::BasicBlock> &CFG) {
   return false;
 }
 
+static bool returnsOrTailCalls(const SortedVector<efa::BasicBlock> &CFG) {
+  for (const efa::BasicBlock &Block : CFG) {
+    for (const auto &Edge : Block.Successors()) {
+      if (Edge->Type() == efa::FunctionEdgeType::Return)
+        return true;
+      if (auto *Call = llvm::dyn_cast<efa::CallEdge>(Edge.get()))
+        if (Call->IsTailCall())
+          return true;
+    }
+  }
+  return false;
+}
+
 /// How many changes of a function's final stack offset have its callers
 /// analyzed again
 static constexpr unsigned MaxStackOffsetChanges = 4;
@@ -179,10 +192,13 @@ bool FunctionSummaryOracle::registerLocalFunction(MetaAddress PC,
     if (How == Clobbers::Exact)
       Joined = New.ClobberedRegisters;
 
-    // A function found to return, such as a caller of the stack probe once
-    // the probe is known to preserve rax, is no longer NoReturn, and does not
-    // become NoReturn again, so that the summaries keep moving one way
-    if (not New.Attributes.contains(NoReturn) and returns(New.CFG)
+    // A function found to return (directly or through a tail call), such as a
+    // caller of the stack probe once the probe is known to preserve rax, is no
+    // longer NoReturn, and does not become NoReturn again, so that the
+    // summaries keep moving one way
+    if (not New.Attributes.contains(NoReturn)
+        and not New.Attributes.contains(model::FunctionAttribute::HasOneBrokenReturn)
+        and returnsOrTailCalls(New.CFG)
         and OldNoReturn)
       FoundReturning.insert(PC);
 
