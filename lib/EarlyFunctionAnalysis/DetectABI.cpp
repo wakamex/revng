@@ -419,8 +419,8 @@ private:
   // Calls propagatePrototypesInFunction for all functions in Binary
   void propagatePrototypes();
 
-  /// Propagate prototypes to callers
-  void propagatePrototypesInFunction(model::Function &Function);
+  /// Propagate prototypes to callers, returning true if the function was renamed
+  bool propagatePrototypesInFunction(model::Function &Function);
 
 private:
   /// Record in \p Inserter the registers whose lowest CSV is in \p CSVs.
@@ -1832,9 +1832,15 @@ void DetectABI::finalizeModel() {
 }
 
 void DetectABI::propagatePrototypes() {
+  Task T(Binary->Functions().size(), "Propagate prototypes");
+  bool AnyRenamed = false;
   for (model::Function &Function : Binary->Functions()) {
-    propagatePrototypesInFunction(Function);
+    T.advance(Function.Entry().toString());
+    AnyRenamed |= propagatePrototypesInFunction(Function);
   }
+
+  if (AnyRenamed)
+    model::deduplicateCollidingNames(Binary);
 }
 
 /// Check if any of the CSVs holding \p Portions is in \p WrittenRegisters
@@ -1860,7 +1866,7 @@ static bool isAnyWritten(llvm::Module &M,
 }
 
 // TODO: is this still necessary after the new EFA?
-void DetectABI::propagatePrototypesInFunction(model::Function &Function) {
+bool DetectABI::propagatePrototypesInFunction(model::Function &Function) {
   const MetaAddress &Entry = Function.Entry();
 
   revng_log(Log, "Trying to propagate prototypes for " << Entry.toString());
@@ -1876,19 +1882,21 @@ void DetectABI::propagatePrototypesInFunction(model::Function &Function) {
   revng_log(Log, "IsSingleNode: " << IsSingleNode);
 
   if (not IsSingleNode)
-    return;
+    return false;
 
   efa::BasicBlock &Block = *CFG.begin();
   bool HasSingleSuccessor = Block.Successors().size() == 1;
   revng_log(Log, "HasSingleSuccessor: " << HasSingleSuccessor);
 
   if (not HasSingleSuccessor)
-    return;
+    return false;
 
   auto &Successor = *Block.Successors().begin();
   const auto *Call = dyn_cast<efa::CallEdge>(Successor.get());
   bool SuccessorIsCall = Call != nullptr;
   revng_log(Log, "SuccessorIsCall: " << SuccessorIsCall);
+
+  bool Renamed = false;
 
   // Select new prototype for wrapper function
   if (SuccessorIsCall) {
@@ -1943,22 +1951,22 @@ void DetectABI::propagatePrototypesInFunction(model::Function &Function) {
       if (Function.Name().empty()) {
         if (not Call->DynamicFunction().empty()) {
           Function.Name() = Call->DynamicFunction();
+          Renamed = true;
 
         } else if (Call->Destination().isValid()) {
           const model::Function &Callee = Binary->Functions()
                                             .at(Call->Destination()
                                                   .notInlinedAddress());
-          if (not Callee.Name().empty())
+          if (not Callee.Name().empty()) {
             Function.Name() = Callee.Name();
-          else if (not Callee.Name().empty())
-            Function.Name() = Callee.Name();
+            Renamed = true;
+          }
         }
       }
     }
   }
 
-  // TODO: should this be done at a higher abstraction level?
-  model::deduplicateCollidingNames(Binary);
+  return Renamed;
 }
 
 CSVSet DetectABI::findVariadicRegisters(llvm::Function &F) const {

@@ -527,6 +527,7 @@ detect-abi/relocated-code-pointer.S
 detect-abi/return-value-across-cookie-check.S
 detect-abi/return-value-read-before-return.S
 detect-abi/returned-vector-result.S
+detect-abi/propagate-prototypes-dedup.S
 detect-abi/reuse-preliminary.S
 detect-abi/scratch-vector-register.S
 detect-abi/self-compare-idiom.S
