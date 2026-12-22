@@ -181,6 +181,7 @@ clift/expression-rewrites/ternary-inversion.mlir
 clift/expression-rewrites/unary-cast-elimination.mlir
 clift/expression-rewrites/union-member-bitcast.mlir
 clift/expression-rewrites/xor-all-ones.mlir
+clift/expression-rewrites/zero-offset-addressof-null-check.mlir
 clift/expressions/addressof-immediate.mlir
 clift/expressions/addressof-indirection.mlir
 clift/expressions/addressof-local-variable.mlir

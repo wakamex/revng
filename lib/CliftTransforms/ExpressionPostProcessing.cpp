@@ -499,6 +499,110 @@ struct EnumSwitchPattern : mlir::OpRewritePattern<SwitchOp> {
   }
 };
 
+/// Given `&p->f0.f1...` (possibly wrapped in pointer-width bitcasts) where
+/// every traversed field sits at byte offset 0 from `p`, return `p`.
+/// In C, `&p->f0` is undefined behavior when `p` is null, so an optimizing
+/// compiler folds `if (&p->f0)` or `&p->f0 == NULL` away.
+static mlir::Value stripZeroOffsetIndirectAddressOf(mlir::Value Value) {
+  mlir::Value Cur = Value;
+  while (auto Cast = Cur.getDefiningOp<BitCastOp>()) {
+    if (getObjectSize(Cast.getValue()) != getObjectSize(Cast.getResult()))
+      return nullptr;
+    Cur = Cast.getValue();
+  }
+  auto Addressof = Cur.getDefiningOp<AddressofOp>();
+  if (not Addressof)
+    return nullptr;
+
+  mlir::Value Obj = Addressof.getObject();
+  while (auto Direct = Obj.getDefiningOp<DirectAccessOp>()) {
+    if (Direct.getClassType().getFields()[Direct.getMemberIndex()].getOffset()
+        != 0)
+      return nullptr;
+    Obj = Direct.getValue();
+  }
+  auto Indirect = Obj.getDefiningOp<IndirectAccessOp>();
+  if (not Indirect)
+    return nullptr;
+  if (Indirect.getClassType().getFields()[Indirect.getMemberIndex()].getOffset()
+      != 0)
+    return nullptr;
+  return Indirect.getValue();
+}
+
+static bool isZeroImmediate(mlir::Value Value) {
+  mlir::Value Cur = Value;
+  while (auto Cast = Cur.getDefiningOp<BitCastOp>())
+    Cur = Cast.getValue();
+  auto Imm = Cur.getDefiningOp<ImmediateOp>();
+  return Imm and Imm.getValue() == 0;
+}
+
+/// `if (&p->offset_0)` becomes `if (p)`: taking `&p->offset_0` when `p` can be
+/// null is undefined behavior in C and gets folded to true at `-O1`
+struct TestZeroOffsetAddressOfPattern : mlir::OpRewritePattern<TestOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  mlir::LogicalResult matchAndRewrite(TestOp Op,
+                                      mlir::PatternRewriter &Rewriter) const
+    override {
+    mlir::Value Base = stripZeroOffsetIndirectAddressOf(Op.getValue());
+    if (not Base)
+      return mlir::failure();
+    Rewriter.replaceOpWithNewOp<TestOp>(Op, Base);
+    return mlir::success();
+  }
+};
+
+/// `(&p->offset_0) == NULL` / `!= NULL` becomes `p == NULL` / `!= NULL`
+template<typename CmpT>
+struct NullCmpZeroOffsetAddressOfPattern : mlir::OpRewritePattern<CmpT> {
+  using mlir::OpRewritePattern<CmpT>::OpRewritePattern;
+
+  mlir::LogicalResult matchAndRewrite(CmpT Op,
+                                      mlir::PatternRewriter &Rewriter) const
+    override {
+    mlir::Value Lhs = Op.getLhs();
+    mlir::Value Rhs = Op.getRhs();
+    bool BaseOnLeft = isZeroImmediate(Rhs);
+    bool BaseOnRight = not BaseOnLeft and isZeroImmediate(Lhs);
+    if (not BaseOnLeft and not BaseOnRight)
+      return mlir::failure();
+    mlir::Value Base = stripZeroOffsetIndirectAddressOf(BaseOnLeft ? Lhs : Rhs);
+    if (not Base)
+      return mlir::failure();
+    mlir::Value Zero = Rewriter.create<ImmediateOp>(Op.getLoc(),
+                                                    clift::IntegerType::get(
+                                                      Op.getContext(),
+                                                      IntegerKind::Unsigned,
+                                                      getObjectSize(Base)),
+                                                    0);
+    if (Zero.getType() != Base.getType())
+      Zero = Rewriter.create<BitCastOp>(Op.getLoc(), Base.getType(), Zero);
+    if (BaseOnLeft)
+      Rewriter.replaceOpWithNewOp<CmpT>(Op, Base, Zero);
+    else
+      Rewriter.replaceOpWithNewOp<CmpT>(Op, Zero, Base);
+    return mlir::success();
+  }
+};
+
+/// `(S *) &p->offset_0` where `p` already has type `S *` becomes `p`
+struct SameTypeBitCastZeroOffsetAddressOfPattern
+  : mlir::OpRewritePattern<BitCastOp> {
+  using OpRewritePattern::OpRewritePattern;
+
+  mlir::LogicalResult matchAndRewrite(BitCastOp Op,
+                                      mlir::PatternRewriter &Rewriter) const
+    override {
+    mlir::Value Base = stripZeroOffsetIndirectAddressOf(Op.getValue());
+    if (not Base or Base.getType() != Op.getType())
+      return mlir::failure();
+    Rewriter.replaceOp(Op, Base);
+    return mlir::success();
+  }
+};
+
 } // namespace expression_post_processing
 
 struct ExpressionPostProcessingPass
@@ -526,6 +630,10 @@ struct ExpressionPostProcessingPass
       using namespace expression_post_processing;
       Set.add<TestSubtractionPattern,
               NotTestSubtractionPattern,
+              TestZeroOffsetAddressOfPattern,
+              NullCmpZeroOffsetAddressOfPattern<CmpEqOp>,
+              NullCmpZeroOffsetAddressOfPattern<CmpNeOp>,
+              SameTypeBitCastZeroOffsetAddressOfPattern,
               EnumSwitchPattern>(Context);
       Set.add<EnumComparisonPattern<CmpEqOp>,
               EnumComparisonPattern<CmpNeOp>,
