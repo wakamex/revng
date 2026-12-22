@@ -232,6 +232,19 @@ public:
     return { { Offset - SpanStart, BaseAddress } };
   }
 
+  void forEachOverlap(
+    const OffsetRange &Range,
+    llvm::function_ref<void(int64_t, int64_t, int64_t, Value *)> Callback)
+    const {
+    for (const auto &[SpanStart, EndAndBase] : Map) {
+      int64_t SpanEnd = EndAndBase.first;
+      int64_t OvStart = std::max(Range.Start, SpanStart);
+      int64_t OvEnd = std::min(Range.End, SpanEnd);
+      if (OvStart < OvEnd)
+        Callback(OvStart, OvEnd, SpanStart, EndAndBase.second);
+    }
+  }
+
 public:
   bool verify() const debug_function {
     if (Map.size() >= 2) {
@@ -1019,6 +1032,7 @@ private:
 
   // Populated by upgrade()
   llvm::Function *NewFunction = nullptr;
+  llvm::Instruction *AfterLowerArguments = nullptr;
   abi::FunctionType::Layout Layout;
   std::map<model::Register::Values, llvm::Argument *> ArgumentToRegister;
   StackAccessRedirector StackArgumentRedirector;
@@ -1179,6 +1193,7 @@ void SegregateFunctionStack::upgrade() {
   B.setInsertPointToFirstNonAlloca(*NewFunction);
 
   lowerArguments(B);
+  AfterLowerArguments = &*B.GetInsertPoint();
 
   lowerReturnValues(B);
 
@@ -1972,9 +1987,36 @@ SegregateFunctionStack::handleCallSite(llvm::CallInst *SSACSCall,
       //
       // 0xffff
 
-      Redirector.recordSpan(*MaybeStackOffsetAtCallSite
-                              + SSA.CallInstructionPushSize + StackSpan,
-                            V);
+      OffsetRange TargetRange{
+        *MaybeStackOffsetAtCallSite
+          + static_cast<int64_t>(SSA.CallInstructionPushSize)
+          + static_cast<int64_t>(StackSpan.Offset),
+        *MaybeStackOffsetAtCallSite
+          + static_cast<int64_t>(SSA.CallInstructionPushSize)
+          + static_cast<int64_t>(StackSpan.Offset + StackSpan.Size)
+      };
+      Redirector.recordSpan(TargetRange, V);
+
+      // When a call site's stack argument overlaps the caller's incoming stack
+      // arguments (for example a tail call forwarding untouched stack
+      // arguments), seed the call-site storage from the caller's incoming
+      // argument before any stores in the body so untouched bytes are forwarded
+      // instead of reading undef.
+      if (AfterLowerArguments != nullptr) {
+        revng::IRBuilder CopyB(AfterLowerArguments);
+        StackArgumentRedirector.forEachOverlap(
+          TargetRange,
+          [&](int64_t OvStart, int64_t OvEnd, int64_t SrcStart,
+              Value *SrcBase) {
+            Value *Dst = computeAddress(CopyB, V, OvStart - TargetRange.Start);
+            Value *Src = computeAddress(CopyB, SrcBase, OvStart - SrcStart);
+            CopyB.CreateMemCpy(Dst,
+                               MaybeAlign(1),
+                               Src,
+                               MaybeAlign(1),
+                               OvEnd - OvStart);
+          });
+      }
     };
 
   SmallVector<llvm::Type *, 8> LLVMArgumentTypes;

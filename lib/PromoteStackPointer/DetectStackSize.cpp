@@ -92,12 +92,18 @@ public:
   FunctionStackInfo(model::Function &Function) : Function(Function) {}
 };
 
+struct PrototypeCallSites {
+  RawFunctionDefinition *Prototype = nullptr;
+  std::vector<CallSite> CallSites;
+};
+
 namespace Architecture = model::Architecture;
 
 class DetectStackSize {
 private:
   TupleTree<model::Binary> &Binary;
   std::vector<FunctionStackInfo> FunctionsStackInfo;
+  std::vector<PrototypeCallSites> PrototypeStackArgCallSites;
   /// Keyed by ID, since electing a stack arguments size creates a type
   model::TypeDefinitionMap<RawFunctionDefinition, UpperBoundCollector>
     FunctionTypeStackArguments;
@@ -156,6 +162,32 @@ private:
     // * FunctionTypeStackArguments: we can use it to elect stack arguments size
     // * FunctionsStackInfo: we can use it to elect stack frame size
 
+    // Propagate stack argument sizes across tail calls (and any call site whose
+    // stack depth is smaller than the callee's stack arguments area), where the
+    // callee reads directly from the caller's incoming stack arguments.
+    bool Changed = true;
+    while (Changed) {
+      Changed = false;
+      for (const auto &[CallerProto, CallSites] : PrototypeStackArgCallSites) {
+        for (const CallSite &CS : CallSites) {
+          if (not CS.StackSize)
+            continue;
+          uint64_t CalleeSize = currentStackArgumentsSize(CS.CallType);
+          if (CalleeSize <= *CS.StackSize)
+            continue;
+          uint64_t Needed = CalleeSize - *CS.StackSize;
+          if (not isValidStackSize(Needed))
+            continue;
+          APInt Bound(64, Needed + CallInstructionPushSize + 1);
+          auto &Collector = FunctionTypeStackArguments[CallerProto];
+          if (not Collector.hasValue() or Bound.sgt(Collector.value())) {
+            Collector.record(Bound);
+            Changed = true;
+          }
+        }
+      }
+    }
+
     // Elect stack arguments size for prototypes
     T.advance("Elect stack arguments sizes", true);
     {
@@ -179,6 +211,7 @@ private:
 
 private:
   void collectStackBounds(Function &F);
+  uint64_t currentStackArgumentsSize(const model::TypeDefinition::Key &Key);
   void recordStoredStackArguments(llvm::CallInst &Call, uint64_t StackSize);
   void electStackArgumentsSize(RawFunctionDefinition &Prototype,
                                const UpperBoundCollector &Bound) const;
@@ -275,6 +308,9 @@ void DetectStackSize::collectStackBounds(Function &F) {
   DumpBound("UpperBound", UpperBound);
   DumpBound("LowerBound", LowerBound);
 
+  if (NeedsStackArguments and not FSI.CallSites.empty())
+    PrototypeStackArgCallSites.push_back({ RawPrototype, FSI.CallSites });
+
   if (NeedsStackFrame) {
     if (LowerBound.hasValue()) {
       int64_t Size = -LowerBound.value().sext(64).getSExtValue();
@@ -296,6 +332,30 @@ void DetectStackSize::collectStackBounds(Function &F) {
 }
 
 using DSSI = DetectStackSize;
+
+uint64_t DSSI::currentStackArgumentsSize(const model::TypeDefinition::Key &Key) {
+  auto &Prototype = *Binary->TypeDefinitions().at(Key).get();
+  if (auto *Raw = llvm::dyn_cast<RawFunctionDefinition>(&Prototype)) {
+    if (auto It = FunctionTypeStackArguments.find(Raw);
+        It != FunctionTypeStackArguments.end() and It->second.hasValue()) {
+      APInt Value = It->second.value();
+      Value -= 1;
+      Value -= CallInstructionPushSize;
+      auto Size = Value.getLimitedValue();
+      if (Value.sgt(0) and isValidStackSize(Size))
+        return Size;
+    }
+  }
+
+  using namespace abi::FunctionType;
+  uint64_t StackArgumentSize = 0;
+  for (Layout::Argument &Argument : Layout::make(Prototype).Arguments)
+    if (Argument.Stack.has_value())
+      StackArgumentSize = std::max(StackArgumentSize,
+                                   Argument.Stack->Offset
+                                     + Argument.Stack->Size);
+  return StackArgumentSize;
+}
 
 /// An indirect call's prototype is built at its call site by detect-abi, which
 /// knows its register arguments but not, before stack sizes are known, its

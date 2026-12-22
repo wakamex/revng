@@ -681,6 +681,7 @@ model/narrow-prototypes-call-site.S
 model/prototype-set-after-use.S
 model/stack-access-below-call-depth.S
 model/sysv-float-arguments.S
+model/tail-call-stack-arguments.S
 segment-references/c-strings-outside-code.S
 segment-references/c-strings-cut-short.S
 segment-references/read-only-constants-function.S
