@@ -530,6 +530,7 @@ detect-abi/returned-vector-result.S
 detect-abi/reuse-preliminary.S
 detect-abi/scratch-vector-register.S
 detect-abi/self-compare-idiom.S
+detect-abi/shared-branch-call-argument.S
 detect-abi/slot-callees-untouched-arguments.S
 detect-abi/stack-pointer-phi.S
 detect-abi/stack-probe-preserves-registers.S

@@ -446,3 +446,72 @@ BOOST_AUTO_TEST_CASE(ReachingDefinitionsTest) {
                          { Operation(OperationType::Write, 0) });
   revng_assert(Result[0]);
 }
+
+BOOST_AUTO_TEST_CASE(CallArgumentsReachingDefinitionsTest) {
+  TestGraphManager Manager;
+
+  auto RunAtNode = [](TestGraphManager::Graph &F,
+                      rua::BlockNode *Target) {
+    ReachingDefinitions RD(F.Function);
+    auto DefaultValue = RD.defaultValue();
+    std::vector ExtremalLabels{ F.Entry };
+
+    mfp::MFPConfiguration<ReachingDefinitions> Configuration{
+      .Instance = &RD,
+      .Flow = &F.Function,
+      .Bottom = &DefaultValue,
+      .ExtremalValue = &DefaultValue,
+      .ExtremalLabels = &ExtremalLabels
+    };
+
+    using namespace mfp;
+    auto Results = getMaximalFixedPoint<ReachingDefinitions>(Configuration);
+    return ReachingDefinitions::computeCallArguments(Results[Target].InValue,
+                                                     Results[F.Sink].OutValue);
+  };
+
+  // A write hoisted above a branch is still an argument of an indirect call in
+  // one arm when a direct call in the sibling arm has a VirtualRead of it.
+  {
+    auto F = Manager.diamond({ Operation(OperationType::Write, 0) },
+                             { Operation(OperationType::Clobber, 0) },
+                             { Operation(OperationType::VirtualRead, 0),
+                               Operation(OperationType::Clobber, 0) },
+                             {});
+    auto *Left = *F.Entry->successors().begin();
+    revng_assert(RunAtNode(F, Left)[0]);
+  }
+
+  // A real code read in a sibling arm still disqualifies the shared write.
+  {
+    auto F = Manager.diamond({ Operation(OperationType::Write, 0) },
+                             { Operation(OperationType::Clobber, 0) },
+                             { Operation(OperationType::Read, 0) },
+                             {});
+    auto *Left = *F.Entry->successors().begin();
+    revng_assert(not RunAtNode(F, Left)[0]);
+  }
+
+  // A VirtualRead on the same path before a later call (when the earlier call
+  // does not clobber the register) consumes the write along that path.
+  {
+    auto F = Manager.diamond({ Operation(OperationType::Write, 0),
+                               Operation(OperationType::VirtualRead, 0) },
+                             {},
+                             {},
+                             { Operation(OperationType::Clobber, 0) });
+    revng_assert(not RunAtNode(F, F.Exit)[0]);
+  }
+
+  // An Examine (comparison-only read) does not consume the write.
+  {
+    auto F = Manager.diamond({ Operation(OperationType::Write, 0),
+                               Operation(OperationType::Examine, 0) },
+                             { Operation(OperationType::Clobber, 0) },
+                             { Operation(OperationType::VirtualRead, 0),
+                               Operation(OperationType::Clobber, 0) },
+                             {});
+    auto *Left = *F.Entry->successors().begin();
+    revng_assert(RunAtNode(F, Left)[0]);
+  }
+}

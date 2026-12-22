@@ -348,6 +348,8 @@ RUAResults analyzeRegisterUsage(Function *F,
     Log << DoLog;
   }
 
+  std::map<BasicBlockID, BitVector> AliveAfterCall;
+
   {
     // Run the liveness analysis
     revng_log(Log, "Running Liveness");
@@ -391,6 +393,7 @@ RUAResults analyzeRegisterUsage(Function *F,
                   << CallSite.Callee.toString() << " at " << PC.toString()
                   << " (block " << PostNode->label() << ")");
       BitVector CallSiteResult = AnalysisResult.at(PostNode).InValue;
+      AliveAfterCall.emplace(PC, CallSiteResult);
       if (CallSite.AfterCall != nullptr)
         CallSiteResult |= CodeReads.at(CallSite.AfterCall).InValue;
       for (auto *CSV : Function.Function.csvsInSet(CallSiteResult)) {
@@ -427,26 +430,15 @@ RUAResults analyzeRegisterUsage(Function *F,
     auto GetMaximalFixedPoint = getMaximalFixedPoint<rua::ReachingDefinitions>;
     auto AnalysisResult = GetMaximalFixedPoint(Configuration);
 
-    auto Compute = [&AnalysisResult, &Function](rua::Function::Node *Node,
-                                                bool Before,
-                                                bool Consumed = false) {
-      const auto &SinkResults = AnalysisResult.at(Function.SinkNode).OutValue;
-
-      const auto *NodeResults = &AnalysisResult.at(Node).OutValue;
-      if (Before)
-        NodeResults = &AnalysisResult.at(Node).InValue;
-
-      return rua::ReachingDefinitions::compute(*NodeResults,
-                                               SinkResults,
-                                               Consumed);
-    };
+    const auto &SinkResults = AnalysisResult.at(Function.SinkNode).OutValue;
 
     revng_log(Log,
               "Registers with at least one write that reaches the exit node of "
               "the function without ever being read:");
     rua::BlockNode *ExitNode = Function.ReturnNode;
-    const BitVector &ExitResult = Compute(ExitNode, false);
     const auto &AtExit = AnalysisResult.at(ExitNode).OutValue;
+    const BitVector &ExitResult = rua::ReachingDefinitions::compute(AtExit,
+                                                                    SinkResults);
     // csvsInSet holds on to the set it walks
     BitVector LeftWritten = rua::ReachingDefinitions::computeWritten(AtExit);
     for (auto *CSV : Function.Function.csvsInSet(LeftWritten))
@@ -468,9 +460,24 @@ RUAResults analyzeRegisterUsage(Function *F,
                   << " without ever being read:");
 
       // A value the function only compares, as in `if (n != 0) f(p, n)`, is
-      // still in the register for the call
+      // still in the register for the call, and a virtual read at a sibling
+      // branch's call does not hide a shared argument write. A register not
+      // clobbered by this call and live after it passes through to a later use.
       auto *PreNode = CallSite.Block;
-      const BitVector &CallSiteResult = Compute(PreNode, true, true);
+      BitVector CallSiteResult = rua::ReachingDefinitions::computeCallArguments(
+        AnalysisResult.at(PreNode).InValue, SinkResults);
+      BitVector Clobbered(CallSiteResult.size());
+      for (const auto &Operation : *PreNode)
+        if (Operation.Type == rua::OperationType::Clobber
+            and Operation.Target < Clobbered.size())
+          Clobbered.set(Operation.Target);
+      const BitVector &Alive = AliveAfterCall.at(PC);
+      unsigned CommonSize = std::min<unsigned>(CallSiteResult.size(),
+                                               Alive.size());
+      for (unsigned Index = 0; Index < CommonSize; ++Index)
+        if (Alive[Index] and not Clobbered[Index])
+          CallSiteResult.reset(Index);
+
       for (auto *CSV : Function.Function.csvsInSet(CallSiteResult)) {
         // This CSV has at least one write that reaches the call site
         // without ever being read

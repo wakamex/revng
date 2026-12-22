@@ -19,13 +19,13 @@ struct RegisterWriters {
   /// Set of writes that have been read on any path leading to this point
   llvm::BitVector Read;
 
-  /// Set of writes that have been read other than by a comparison on any path
-  /// leading to this point
-  llvm::BitVector Consumed;
+  /// Set of writes that have been read by the function's own code (other than
+  /// by a comparison) on any path leading to this point
+  llvm::BitVector CodeConsumed;
 
   /// Set of writes that reach this point on some path along which they have
-  /// not been read since
-  llvm::BitVector Unread;
+  /// not been consumed by a real or virtual read since
+  llvm::BitVector Unconsumed;
 
   /// Set of writes that reach this point on some path without another write
   /// of the register since, whatever a call clobbers: the function's own last
@@ -38,8 +38,8 @@ struct RegisterWriters {
   RegisterWriters &operator|=(const RegisterWriters &Other) {
     Reaching |= Other.Reaching;
     Read |= Other.Read;
-    Consumed |= Other.Consumed;
-    Unread |= Other.Unread;
+    CodeConsumed |= Other.CodeConsumed;
+    Unconsumed |= Other.Unconsumed;
     Written |= Other.Written;
     return *this;
   }
@@ -47,8 +47,8 @@ struct RegisterWriters {
   RegisterWriters &operator&=(const RegisterWriters &Other) {
     Reaching &= Other.Reaching;
     Read &= Other.Read;
-    Consumed &= Other.Consumed;
-    Unread &= Other.Unread;
+    CodeConsumed &= Other.CodeConsumed;
+    Unconsumed &= Other.Unconsumed;
     Written &= Other.Written;
     return *this;
   }
@@ -107,27 +107,47 @@ public:
     for (unsigned I = 0; I < CSVWriteIndex.size(); ++I) {
       Default[I].Reaching.resize(CSVWriteIndex[I]);
       Default[I].Read.resize(CSVWriteIndex[I]);
-      Default[I].Consumed.resize(CSVWriteIndex[I]);
-      Default[I].Unread.resize(CSVWriteIndex[I]);
+      Default[I].CodeConsumed.resize(CSVWriteIndex[I]);
+      Default[I].Unconsumed.resize(CSVWriteIndex[I]);
       Default[I].Written.resize(CSVWriteIndex[I]);
     }
   }
 
 public:
   /// \return the registers with a write reaching \p ProgramPoint that is never
-  ///         read, or, with \p Consumed, never read other than by a comparison
+  ///         read on any path
   static llvm::BitVector compute(const WritersSet &ProgramPoint,
-                                 const WritersSet &Sink,
-                                 bool Consumed = false) {
+                                 const WritersSet &Sink) {
     llvm::BitVector Result;
     revng_assert(Sink.size() == ProgramPoint.size());
     Result.resize(ProgramPoint.size());
 
     unsigned Index = 0;
     for (const auto &[AtPoint, AtSink] : zip(ProgramPoint, Sink)) {
-      auto Unread = Consumed ? AtSink.Consumed : AtSink.Read;
+      auto Unread = AtSink.Read;
       Unread.flip();
       Result[Index] = AtPoint.Reaching.anyCommon(Unread);
+      ++Index;
+    }
+
+    return Result;
+  }
+
+  /// \return the registers with a write reaching \p ProgramPoint without being
+  ///         consumed on that path (ignoring comparisons) and never consumed by
+  ///         the function's own code on any path: a virtual read at a call in a
+  ///         sibling branch does not hide a shared argument write
+  static llvm::BitVector computeCallArguments(const WritersSet &ProgramPoint,
+                                              const WritersSet &Sink) {
+    llvm::BitVector Result;
+    revng_assert(Sink.size() == ProgramPoint.size());
+    Result.resize(ProgramPoint.size());
+
+    unsigned Index = 0;
+    for (const auto &[AtPoint, AtSink] : zip(ProgramPoint, Sink)) {
+      auto NotCodeConsumed = AtSink.CodeConsumed;
+      NotCodeConsumed.flip();
+      Result[Index] = AtPoint.Unconsumed.anyCommon(NotCodeConsumed);
       ++Index;
     }
 
@@ -181,24 +201,26 @@ public:
       case OperationType::Write: {
         Writes.Reaching.reset();
         Writes.Reaching.set(WriteToIndex.find(&Operation)->second);
-        Writes.Unread.reset();
-        Writes.Unread.set(WriteToIndex.find(&Operation)->second);
+        Writes.Unconsumed.reset();
+        Writes.Unconsumed.set(WriteToIndex.find(&Operation)->second);
         Writes.Written.reset();
         Writes.Written.set(WriteToIndex.find(&Operation)->second);
       } break;
       case OperationType::Clobber: {
         Writes.Reaching.reset();
-        Writes.Unread.reset();
+        Writes.Unconsumed.reset();
       } break;
-      case OperationType::Read:
+      case OperationType::Read: {
+        Writes.Read |= Writes.Reaching;
+        Writes.CodeConsumed |= Writes.Reaching;
+        Writes.Unconsumed.reset();
+      } break;
       case OperationType::VirtualRead: {
         Writes.Read |= Writes.Reaching;
-        Writes.Consumed |= Writes.Reaching;
-        Writes.Unread.reset();
+        Writes.Unconsumed.reset();
       } break;
       case OperationType::Examine: {
         Writes.Read |= Writes.Reaching;
-        Writes.Unread.reset();
       } break;
       case OperationType::Invalid:
         revng_abort();
