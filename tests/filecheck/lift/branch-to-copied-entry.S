@@ -23,7 +23,7 @@
 # CHECK: generic64_t [[HALVE]](generic64_t argument_0) {
 # CHECK: >> 1UL
 # CHECK: return 7UL;
-# CHECK: generic64_t {{function_0x[0-9a-f]+_Code_x86_64}}(generic64_t argument_0) {
+# CHECK: void {{function_0x[0-9a-f]+_Code_x86_64}}(generic64_t argument_0) {
 # CHECK: [[SPIN:function_0x[0-9a-f]+_Code_x86_64]]();
 # CHECK: void [[SPIN]](void) {
 # CHECK-NEXT: while (true) {

@@ -988,10 +988,23 @@ void DetectABI::preliminaryFunctionAnalysis() {
             revng_log(Log,
                       "Registering " << Function.Entry().toString() << " "
                                      << Block.ID().toString());
-            Oracle.registerCallSite(Function.Entry(),
-                                    Block.ID(),
-                                    FunctionSummary(),
-                                    Call->IsTailCall());
+            // Keep any call-site summary already imported from the model. For a
+            // newly discovered indirect call site, seed it with the default
+            // ABI's clobbered registers and final stack offset (with empty
+            // ABIResults) rather than an empty summary: otherwise the outliner
+            // emits no clobbers at the call site during the ABI fixed point,
+            // making indirect calls look like they preserve every volatile
+            // register and leaving indirect tail-call thunks with no tracked
+            // register CSVs.
+            if (Oracle.getExactCallSite(Function.Entry(), Block.ID()).first
+                == nullptr) {
+              auto IndirectDefault = Oracle.getDefault().clone();
+              IndirectDefault.ABIResults = {};
+              Oracle.registerCallSite(Function.Entry(),
+                                      Block.ID(),
+                                      std::move(IndirectDefault),
+                                      Call->IsTailCall());
+            }
           }
         }
       }
@@ -2475,10 +2488,17 @@ Changes DetectABI::runAnalyses(MetaAddress EntryAddress,
   }
 
   // What this function reads at its entry, and what it passes on unchanged to
-  // unknown callees
+  // unknown callees (including untouched general purpose argument registers
+  // when an unknown call runs before any other call, such as an indirect
+  // tail-call thunk).
   ABIResults.ConsumedRegisters = ABIResults.ArgumentsRegisters;
   for (auto *CSV : PassedToUnknownCallees)
     ABIResults.ConsumedRegisters.insert(CSV);
+  for (auto &[BlockID, CallSite] : ABIResults.CallSites)
+    if (IsUnknownCallee(BlockID, CallSite) and CallSite.NoPriorCall)
+      for (auto *CSV : ArgumentCSVs)
+        if (not ABIResults.TouchedRegisters.contains(CSV))
+          ABIResults.ConsumedRegisters.insert(CSV);
 
   // What this function may return: what it writes and does not read again
   // before returning, what its local callees may return, what its imported
@@ -2613,10 +2633,16 @@ Changes DetectABI::runAnalyses(MetaAddress EntryAddress,
   }
   CSVSet ABIArguments = deducedArguments(Arguments);
   for (auto &[BlockID, CallSite] : ABIResults.CallSites)
-    if (not CallSite.CalleeAddress.isValid())
+    if (not CallSite.CalleeAddress.isValid()) {
       for (auto *CSV : CallSite.IncomingRegisters)
         if (Arguments.contains(CSV) and ABIArguments.contains(CSV))
           CallSite.ArgumentsRegisters.insert(CSV);
+      if (CallSite.NoPriorCall)
+        for (auto *CSV : Arguments)
+          if (ABIArguments.contains(CSV)
+              and not ABIResults.TouchedRegisters.contains(CSV))
+            CallSite.ArgumentsRegisters.insert(CSV);
+    }
 
   // Commit ABI analysis results to the oracle
   auto Old = Summary.ABIResults;

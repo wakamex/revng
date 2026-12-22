@@ -35,7 +35,12 @@ public:
   /// \param Calls the nodes that are calls
   IncomingValues(const Function &F,
                  const llvm::SmallPtrSetImpl<const BlockNode *> &Calls) :
-    All(F.csvCount(), true), Calls(Calls) {}
+    All(F.csvCount() + 1, true), Calls(Calls) {}
+
+  /// Index of the sentinel bit that stays set iff no path from entry reached
+  /// the node through a call, allowing callers to tell whether CSVs absent from
+  /// the function's IR still hold their entry values at a call site.
+  unsigned noPriorCallIndex() const { return All.size() - 1; }
 
 public:
   Set defaultValue() const { return All; }

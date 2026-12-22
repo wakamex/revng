@@ -61,6 +61,10 @@ public:
     /// of the caller produces it, so `combine` does not carry it over.
     CSVSet IncomingRegisters;
 
+    /// Whether no path from entry to this call passed through another call, so
+    /// registers not in `TouchedRegisters` also hold their entry values here.
+    bool NoPriorCall = false;
+
     bool operator==(const CallSiteResults &Other) const = default;
   };
 
@@ -101,6 +105,11 @@ public:
   /// They are no arguments of the function itself: each call passes those its
   /// caller sets.
   CSVSet VariadicRegisters;
+
+  /// The register CSVs read or written by the function or its callees'
+  /// arguments/returns (excluding clobber-only CSVs). Only the analysis of this
+  /// function produces it, so `combine` does not carry it over.
+  CSVSet TouchedRegisters;
 
   // Per call site analysis
   std::map<BasicBlockID, CallSiteResults> CallSites;

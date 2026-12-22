@@ -11,7 +11,7 @@
 # RUN: %root/bin/revng quick artifact emit-c-as-single-file %t -o %t.ptml
 # RUN: %root/bin/revng ptml --plain %t.ptml | FileCheck %s
 #
-# CHECK: if (!argument_0) {
+# CHECK: if (!argument_0)
 # CHECK: revng_abort((void *) "A longjmp was taken");
 
 .text

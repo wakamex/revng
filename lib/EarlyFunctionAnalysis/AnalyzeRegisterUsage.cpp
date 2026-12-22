@@ -159,6 +159,33 @@ fromLLVMFunction(llvm::Function &F,
 
   std::map<BasicBlockID, llvm::BasicBlock *> AfterCallBlocks;
 
+  // Collect register CSVs that have at least one non-clobber read or write in
+  // the function. A clobber of a CSV the function never reads or writes cannot
+  // kill any read or write here, and omitting clobber-only CSVs keeps
+  // unknown-callee clobbers from adding untouched ABI registers to
+  // `Function.csvs`.
+  SmallPtrSet<const GlobalVariable *, 32> UsedCSVs;
+  for (llvm::BasicBlock *BB : llvm::depth_first(&F)) {
+    for (llvm::Instruction &I : *BB) {
+      if (isIgnoredInRegisterUsage(I))
+        continue;
+      Value *Pointer = nullptr;
+      if (auto *Load = dyn_cast<LoadInst>(&I)) {
+        Pointer = Load->getPointerOperand();
+      } else if (auto *Store = dyn_cast<StoreInst>(&I)) {
+        if (storeType(Store->getValueOperand(), CalleeWritesReach)
+            != rua::OperationType::Clobber)
+          Pointer = Store->getPointerOperand();
+      }
+      if (auto *CSV = dyn_cast_or_null<GlobalVariable>(Pointer)) {
+        auto Register = model::Register::fromCSVName(CSV->getName(),
+                                                     Architecture);
+        if (Register != model::Register::Invalid and Register != StackPointer)
+          UsedCSVs.insert(CSV);
+      }
+    }
+  }
+
   uint8_t RegistersCount = 0;
 
   // Translate the function
@@ -188,6 +215,21 @@ fromLLVMFunction(llvm::Function &F,
         Operations.emplace_back(Type, Function.csvIndex(CSV));
     };
 
+    // Check whether this block is an indirect (unknown-callee) call summary
+    // block. Direct and dynamic call blocks keep all of their callee clobbers;
+    // indirect call blocks only emit clobbers for CSVs the function actually
+    // reads or writes so that unknown-callee ABI clobbers do not add untouched
+    // registers to `Function.csvs`.
+    bool IsIndirectCallBlock = false;
+    if (auto *FirstCall = dyn_cast<CallInst>(&*BB->begin());
+        FirstCall != nullptr and isCallTo(FirstCall, PreCallSiteHook)) {
+      bool NoCallee = MetaAddress::fromValue(FirstCall->getArgOperand(1))
+                        .isInvalid();
+      bool NoSymbol = extractFromConstantStringPtr(FirstCall->getArgOperand(2))
+                        .empty();
+      IsIndirectCallBlock = NoCallee and NoSymbol;
+    }
+
     // Translate the basic block
     for (llvm::Instruction &I : *BB) {
       // A sub-register write reads the register back only in order to keep the
@@ -207,9 +249,15 @@ fromLLVMFunction(llvm::Function &F,
           Type = rua::OperationType::Examine;
         CreateOperation(Type, Load->getPointerOperand());
       } else if (auto *Store = dyn_cast<StoreInst>(&I)) {
-        // If writing a register, record it
-        CreateOperation(storeType(Store->getValueOperand(), CalleeWritesReach),
-                        Store->getPointerOperand());
+        // If writing a register, record it (for indirect call summary blocks,
+        // skip clobbers of CSVs the function never reads or writes)
+        auto Type = storeType(Store->getValueOperand(), CalleeWritesReach);
+        if (IsIndirectCallBlock and Type == rua::OperationType::Clobber) {
+          auto *CSV = dyn_cast<GlobalVariable>(Store->getPointerOperand());
+          if (CSV == nullptr or not UsedCSVs.contains(CSV))
+            continue;
+        }
+        CreateOperation(Type, Store->getPointerOperand());
       } else if (Call != nullptr
                  and (isCallTo(Call, PreCallSiteHook)
                       or isCallTo(Call, PostCallSiteHook)
@@ -347,6 +395,9 @@ RUAResults analyzeRegisterUsage(Function *F,
     Function.Function.dump(Log);
     Log << DoLog;
   }
+
+  for (unsigned Index = 0; Index < Function.Function.csvCount(); ++Index)
+    FinalResults.TouchedRegisters.insert(Function.Function.csvByIndex(Index));
 
   std::map<BasicBlockID, BitVector> AliveAfterCall;
 
@@ -515,11 +566,15 @@ RUAResults analyzeRegisterUsage(Function *F,
     auto GetMaximalFixedPoint = getMaximalFixedPoint<rua::IncomingValues>;
     auto AnalysisResult = GetMaximalFixedPoint(Configuration);
 
+    unsigned NoPriorCallBit = IncomingValues.noPriorCallIndex();
     for (const auto &[PC, CallSite] : Function.CallSites) {
       const BitVector &AtCall = AnalysisResult.at(CallSite.Block).InValue;
-      auto &Incoming = FinalResults.CallSites[PC].IncomingRegisters;
-      for (auto *CSV : Function.Function.csvsInSet(AtCall))
-        Incoming.insert(CSV);
+      auto &SiteResult = FinalResults.CallSites[PC];
+      SiteResult.NoPriorCall = AtCall.test(NoPriorCallBit);
+      BitVector CSVBits = AtCall;
+      CSVBits.resize(Function.Function.csvCount());
+      for (auto *CSV : Function.Function.csvsInSet(CSVBits))
+        SiteResult.IncomingRegisters.insert(CSV);
     }
   }
 

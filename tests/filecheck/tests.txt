@@ -515,8 +515,10 @@ detect-abi/direct-tail-call-returns.S
 detect-abi/division-callee-keeps-frame-pointer.S
 detect-abi/dynamic-function-stub-prototype.S
 detect-abi/import-double-argument.S
+detect-abi/indirect-call-clobbers-arguments.S
 detect-abi/indirect-call-site-prototype.S
 detect-abi/indirect-call-stack-arguments.S
+detect-abi/indirect-tail-thunk-arguments.S
 detect-abi/microsoft-one-return-register.S
 detect-abi/model-noreturn.S
 detect-abi/indirect-call-vector-scratch.S
