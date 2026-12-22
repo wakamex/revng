@@ -222,6 +222,8 @@ void DetectStackSize::collectStackBounds(Function &F) {
         auto *CalledValue = skipCasts(Call->getCalledOperand());
         if (auto *CalledFunction = dyn_cast<llvm::Function>(CalledValue)) {
           if (FunctionTags::StackOffsetMarker.isTagOf(CalledFunction)) {
+            if (Call->use_empty())
+              continue;
             revng_log(Log, "Considering stack offset marker " << getName(Call));
             // This is a call to a stack_offset function, let's record the
             // offset
@@ -400,6 +402,7 @@ void DetectStackSize::electFunctionStackFrameSize(FunctionStackInfo &FSI) {
     revng_log(Log, "MaxStackSize: " << *FSI.MaxStackSize);
 
   std::optional<uint64_t> StackSize;
+  uint64_t MaxCallSiteDepth = 0;
 
   // If we have call site, the stack size is the highest value of the
   // following expression:
@@ -407,6 +410,10 @@ void DetectStackSize::electFunctionStackFrameSize(FunctionStackInfo &FSI) {
   //     StackSizeAtCallSite - CallSiteStackArgumentsSize
   //
   for (const CallSite &CallSite : FSI.CallSites) {
+    if (CallSite.StackSize and *CallSite.StackSize >= CallInstructionPushSize)
+      MaxCallSiteDepth = std::max(MaxCallSiteDepth,
+                                  *CallSite.StackSize
+                                    - CallInstructionPushSize);
     auto MaybeNewCandidate = handleCallSite(CallSite);
     if (MaybeNewCandidate) {
       uint64_t NewCandidate = *MaybeNewCandidate;
@@ -418,6 +425,12 @@ void DetectStackSize::electFunctionStackFrameSize(FunctionStackInfo &FSI) {
   if (not StackSize and FSI.MaxStackSize) {
     // No call sites, let's just use the extreme memory access
     StackSize = *FSI.MaxStackSize;
+  } else if (StackSize and FSI.MaxStackSize
+             and *FSI.MaxStackSize > MaxCallSiteDepth) {
+    // Live stack accesses deeper than every call site's stack depth belong to
+    // the local frame (for example temporary pushes below the prologue's frame
+    // size) and cannot be outgoing stack arguments of any call.
+    StackSize = std::max(*StackSize, *FSI.MaxStackSize);
   }
 
   if (StackSize and isValidStackSize(*StackSize)) {
