@@ -23,6 +23,7 @@
 #include "llvm/ADT/iterator_range.h"
 #include "llvm/Analysis/BasicAliasAnalysis.h"
 #include "llvm/Analysis/GlobalsModRef.h"
+#include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/PostDominators.h"
 #include "llvm/Analysis/ScopedNoAliasAA.h"
 #include "llvm/Analysis/TypeBasedAliasAnalysis.h"
@@ -1048,7 +1049,9 @@ private:
   const AEResult *AvailableExpressions = nullptr;
   std::unordered_map<const Instruction *, size_t> ProgramOrdering = {};
   Result Picked;
-  AliasAnalysis *AA;
+  AliasAnalysis *AA = nullptr;
+  PostDominatorTree *PDT = nullptr;
+  LoopInfo *LI = nullptr;
   // A pointer (rather than a reference) so the picker can be default
   // constructed by the FAM factory; the MST is fetched and assigned in run().
   ModuleSlotTracker *MST = nullptr;
@@ -1060,6 +1063,8 @@ public:
 public:
   Result run(llvm::Function &F, llvm::FunctionAnalysisManager &FAM) {
     AA = &FAM.getResult<AAManager>(F);
+    PDT = &FAM.getResult<PostDominatorTreeAnalysis>(F);
+    LI = &FAM.getResult<LoopAnalysis>(F);
     MST = FAM.getResult<ModuleSlotTrackerAnalysis>(F).MST.get();
     AvailableExpressions = &FAM.getResult<AEA>(F);
 
@@ -1089,11 +1094,12 @@ private:
       for (Instruction &I : *BB)
         ProgramOrdering[&I] = NextOrder++;
 
-    // Start from memory reads, and traverse the dataflow to pick other
-    // instructions that need to be serialized.
+    // Start from memory reads (and value-producing side-effecting instructions),
+    // and traverse the dataflow to pick other instructions that need to be
+    // serialized.
     for (BasicBlock *BB : RPO)
       for (Instruction &I : *BB)
-        if (mayReadMemory(&I))
+        if (mayReadMemory(&I) or (mayHaveSideEffects(&I) and not I.use_empty()))
           pickInstructionForMemoryRead(&I, &I);
 
     return Picked;
@@ -1124,17 +1130,33 @@ private:
       rc_return;
     }
 
-    // If MemoryRead may have side effects, it means that it's a call that
-    // accesses memory in read+write fashion. If that happens, in principle we
-    // don't have a strong case for picking I. However, if I has more than one
-    // use, and we don't pick I, the MemoryRead (which is a call) will end up
-    // duplicated in the full expression for I, which is not guaranteed to
-    // break semantic. So, whenever MemoryRead may have side effects and I has
-    // more than a single use, we have to pick I for preserving semantic.
-    if (mayHaveSideEffects(MemoryRead) and I->getNumUses() > 1) {
-      revng_log(Log, "I may have side effects, and has many uses");
-      pick(I);
-      rc_return;
+    // If MemoryRead may have side effects, it must execute exactly where it is
+    // in control flow: neither duplicated across multiple uses, nor sunk into a
+    // block that does not post-dominate it or lies in another loop, nor sunk
+    // into a short-circuiting select arm.
+    if (mayHaveSideEffects(MemoryRead)) {
+      if (I->getNumUses() > 1) {
+        revng_log(Log, "I may have side effects, and has many uses");
+        pick(I);
+        rc_return;
+      }
+      if (I->hasOneUse()) {
+        Use &U = *I->use_begin();
+        auto *User = cast<Instruction>(U.getUser());
+        BasicBlock *DefBB = MemoryRead->getParent();
+        BasicBlock *UserBB = User->getParent();
+        bool SinksConditionally = UserBB != DefBB
+                                  and (not PDT->dominates(UserBB, DefBB)
+                                       or LI->getLoopFor(UserBB)
+                                            != LI->getLoopFor(DefBB));
+        bool IntoSelectArm = isa<SelectInst>(User) and U.getOperandNo() != 0;
+        if (SinksConditionally or IntoSelectArm) {
+          revng_log(Log,
+                    "I may have side effects and user may skip or repeat it");
+          pick(I);
+          rc_return;
+        }
+      }
     }
 
     revng_log(Log, "Check users");
