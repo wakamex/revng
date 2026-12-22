@@ -515,3 +515,40 @@ BOOST_AUTO_TEST_CASE(CallArgumentsReachingDefinitionsTest) {
     revng_assert(RunAtNode(F, Left)[0]);
   }
 }
+
+BOOST_AUTO_TEST_CASE(UnreadWrittenReachingDefinitionsTest) {
+  TestGraphManager Manager;
+
+  auto RunAtExit = [](TestGraphManager::Graph &F) {
+    ReachingDefinitions RD(F.Function);
+    auto DefaultValue = RD.defaultValue();
+    std::vector ExtremalLabels{ F.Entry };
+
+    mfp::MFPConfiguration<ReachingDefinitions> Configuration{
+      .Instance = &RD,
+      .Flow = &F.Function,
+      .Bottom = &DefaultValue,
+      .ExtremalValue = &DefaultValue,
+      .ExtremalLabels = &ExtremalLabels
+    };
+
+    using namespace mfp;
+    auto Results = getMaximalFixedPoint<ReachingDefinitions>(Configuration);
+    return ReachingDefinitions::computeUnreadWritten(Results[F.Exit].OutValue,
+                                                     Results[F.Sink].OutValue);
+  };
+
+  // Register 0 is written, read, and then clobbered (like rax in a /GS
+  // prologue); register 1 is written and clobbered without being read (like
+  // xmm0 before __security_check_cookie). Only register 1 is unread-written.
+  {
+    auto F = Manager.singleNode({ Operation(OperationType::Write, 0),
+                                  Operation(OperationType::Read, 0),
+                                  Operation(OperationType::Write, 1),
+                                  Operation(OperationType::Clobber, 0),
+                                  Operation(OperationType::Clobber, 1) });
+    auto Unread = RunAtExit(F);
+    revng_assert(not Unread[0]);
+    revng_assert(Unread[1]);
+  }
+}

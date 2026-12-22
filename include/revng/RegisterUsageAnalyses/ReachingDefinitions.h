@@ -166,6 +166,26 @@ public:
     return Result;
   }
 
+  /// \return the registers with a write of the function's own reaching
+  ///         \p ProgramPoint on some path (ignoring clobbers by calls) that is
+  ///         never read on any path
+  static llvm::BitVector computeUnreadWritten(const WritersSet &ProgramPoint,
+                                              const WritersSet &Sink) {
+    llvm::BitVector Result;
+    revng_assert(Sink.size() == ProgramPoint.size());
+    Result.resize(ProgramPoint.size());
+
+    unsigned Index = 0;
+    for (const auto &[AtPoint, AtSink] : zip(ProgramPoint, Sink)) {
+      auto Unread = AtSink.Read;
+      Unread.flip();
+      Result[Index] = AtPoint.Written.anyCommon(Unread);
+      ++Index;
+    }
+
+    return Result;
+  }
+
 public:
   WritersSet defaultValue() const { return Default; }
 

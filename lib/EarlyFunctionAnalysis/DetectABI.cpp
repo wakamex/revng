@@ -2359,12 +2359,15 @@ Changes DetectABI::runAnalyses(MetaAddress EntryAddress,
       ReadReturnValues.insert(CSV);
 
   bool HasUnknownCallers = UnknownCallers.contains(EntryAddress);
+  CSVSet LeftUnreadWritten;
   ABIResults = analyzeRegisterUsage(OutlinedFunction.Function.get(),
                                     Binary->Architecture(),
                                     Analyzer.preCallHook(),
                                     Analyzer.postCallHook(),
                                     Analyzer.retHook(),
-                                    ReadReturnValues);
+                                    ReadReturnValues,
+                                    /*CalleeWritesReach=*/false,
+                                    &LeftUnreadWritten);
 
   forgetNonFunctionCallees(ABIResults, *Binary);
 
@@ -2550,11 +2553,42 @@ Changes DetectABI::runAnalyses(MetaAddress EntryAddress,
   // register, such as rdx, which Rust methods write as scratch, still needs
   // the evidence below.
   if (HasUnknownCallers) {
-    auto Registers = abi::Definition::get(Binary->DefaultABI())
-                       .GeneralPurposeReturnValueRegisters();
-    if (not Registers.empty()) {
+    const auto &ABI = abi::Definition::get(Binary->DefaultABI());
+    auto GPRegisters = ABI.GeneralPurposeReturnValueRegisters();
+    auto FloatRegisters = ABI.FloatReturnValueRegisters();
+
+    // On Microsoft x64, every /GS stack-cookie function writes and reads rax
+    // in its prologue. When a virtual method computes a float result in xmm0
+    // (never read again) and then calls __security_check_cookie, prefer the
+    // unread float return over a scratch rax write.
+    bool TookFloatReturn = false;
+    if (Binary->DefaultABI() == model::ABI::Microsoft_x86_64
+        and not FloatRegisters.empty()) {
+      bool HasUnreadGPReturn = false;
+      if (not GPRegisters.empty()) {
+        abi::Definition::RegisterSet FirstGP;
+        FirstGP.insert(GPRegisters.front());
+        for (auto *CSV : csvsOf(FirstGP))
+          if ((ABIResults.ReturnValuesRegisters.contains(CSV)
+               or LeftUnreadWritten.contains(CSV))
+              and not ActualCalleeSavedRegs.contains(CSV))
+            HasUnreadGPReturn = true;
+      }
+      if (not HasUnreadGPReturn) {
+        abi::Definition::RegisterSet FirstFloat;
+        FirstFloat.insert(FloatRegisters.front());
+        for (auto *CSV : csvsOf(FirstFloat))
+          if (LeftUnreadWritten.contains(CSV)
+              and not ActualCalleeSavedRegs.contains(CSV)) {
+            ABIResults.ReturnValuesRegisters.insert(CSV);
+            TookFloatReturn = true;
+          }
+      }
+    }
+
+    if (not TookFloatReturn and not GPRegisters.empty()) {
       abi::Definition::RegisterSet First;
-      First.insert(Registers.front());
+      First.insert(GPRegisters.front());
       for (auto *CSV : csvsOf(First))
         if (ABIResults.LeftWrittenRegisters.contains(CSV)
             and not ActualCalleeSavedRegs.contains(CSV))

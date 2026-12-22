@@ -379,7 +379,8 @@ RUAResults analyzeRegisterUsage(Function *F,
                                 Function *PostCallSiteHook,
                                 Function *RetHook,
                                 const CSVSet &ReturnValues,
-                                bool CalleeWritesReach) {
+                                bool CalleeWritesReach,
+                                CSVSet *LeftUnreadWritten) {
   RUAResults FinalResults;
 
   // TODO: can we avoid recreating this each time?
@@ -494,6 +495,12 @@ RUAResults analyzeRegisterUsage(Function *F,
     BitVector LeftWritten = rua::ReachingDefinitions::computeWritten(AtExit);
     for (auto *CSV : Function.Function.csvsInSet(LeftWritten))
       FinalResults.LeftWrittenRegisters.insert(CSV);
+    if (LeftUnreadWritten != nullptr) {
+      BitVector UnreadWritten =
+        rua::ReachingDefinitions::computeUnreadWritten(AtExit, SinkResults);
+      for (auto *CSV : Function.Function.csvsInSet(UnreadWritten))
+        LeftUnreadWritten->insert(CSV);
+    }
     for (auto *CSV : Function.Function.csvsInSet(ExitResult)) {
       // This CSV has at least one write that reaches the exit node of the
       // function without ever being read

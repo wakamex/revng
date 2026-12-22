@@ -164,6 +164,7 @@ RUAResults analyzeRegisterUsage(llvm::Function *F,
                                 llvm::Function *,
                                 llvm::Function *,
                                 const CSVSet &ReturnValues,
-                                bool CalleeWritesReach = false);
+                                bool CalleeWritesReach = false,
+                                CSVSet *LeftUnreadWritten = nullptr);
 
 } // namespace efa
