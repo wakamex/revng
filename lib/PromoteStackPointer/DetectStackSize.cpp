@@ -285,8 +285,14 @@ void DetectStackSize::collectStackBounds(Function &F) {
                                                       Associated);
             NewCallSite.CallType = Proto.key();
 
-            if (NewCallSite.StackSize
-                and Associated->getCalledFunction() == nullptr)
+            auto *Callee = Associated->getCalledFunction();
+            bool HasOwnCallSitePrototype = Callee == nullptr;
+            if (not HasOwnCallSitePrototype)
+              if (const auto *ModelCallee = llvmToModelFunction(*Binary,
+                                                                *Callee))
+                HasOwnCallSitePrototype = (&Proto != ModelCallee->prototype());
+
+            if (NewCallSite.StackSize and HasOwnCallSitePrototype)
               recordStoredStackArguments(*Associated, *NewCallSite.StackSize);
           }
         }
@@ -421,9 +427,9 @@ void DSSI::recordStoredStackArguments(llvm::CallInst &Call,
     return;
 
   revng_log(Log,
-            "Indirect call " << getName(&Call) << " stores stack arguments up "
-                             << "to " << End);
-  APInt Bound(64, End + CallInstructionPushSize);
+            "Call site " << getName(&Call) << " stores stack arguments up "
+                         << "to " << End);
+  APInt Bound(64, End + CallInstructionPushSize + 1);
   FunctionTypeStackArguments[Prototype].record(Bound);
 }
 

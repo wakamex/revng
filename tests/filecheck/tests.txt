@@ -523,6 +523,7 @@ detect-abi/microsoft-one-return-register.S
 detect-abi/model-noreturn.S
 detect-abi/indirect-call-vector-scratch.S
 detect-abi/loop-computed-return.S
+detect-abi/microsoft-variadic-call.S
 detect-abi/overlapping-indirect-branch.S
 detect-abi/raw-argument-order.S
 detect-abi/relocated-code-pointer.S

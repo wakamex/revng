@@ -438,7 +438,7 @@ private:
 
   /// \return the argument registers \p F stores to the register save area of
   /// a variadic function, if it has one
-  CSVSet findVariadicRegisters(llvm::Function &F) const;
+  CSVSet findVariadicRegisters(llvm::Function &F);
 
   /// \return the prototype of the call ending \p CallerBlock to the variadic
   /// function \p Callee: its fixed arguments and the variable ones the caller
@@ -1982,10 +1982,169 @@ bool DetectABI::propagatePrototypesInFunction(model::Function &Function) {
   return Renamed;
 }
 
-CSVSet DetectABI::findVariadicRegisters(llvm::Function &F) const {
+CSVSet DetectABI::findVariadicRegisters(llvm::Function &F) {
   using namespace llvm;
   auto Architecture = Binary->Architecture();
   const auto &ABI = abi::Definition::get(Binary->DefaultABI());
+
+  if (Binary->DefaultABI() == model::ABI::Microsoft_x86_64) {
+    // Under Microsoft x64, a variadic function with k fixed arguments
+    // (1 <= k <= 3) spills the trailing general-purpose argument registers
+    // (indices k..3) into their home-space slots [sp0 + 8*(i+1)] without
+    // reading them directly, and computes an escaping va_list pointer at
+    // sp0 + 8*(k+1).
+    auto GPRegs = ABI.GeneralPurposeArgumentRegisters();
+    if (GPRegs.size() < 4)
+      return {};
+
+    GlobalVariable *SP = Globals.spReg();
+    if (SP == nullptr)
+      return {};
+
+    std::array<GlobalVariable *, 4> ArgCSVs{};
+    std::map<GlobalVariable *, unsigned> CSVToIndex;
+    for (unsigned I = 0; I < 4; ++I) {
+      CSVSet Set = csvsOf({ GPRegs[I] });
+      if (Set.size() != 1)
+        return {};
+      ArgCSVs[I] = const_cast<GlobalVariable *>(*Set.begin());
+      CSVToIndex[ArgCSVs[I]] = I;
+    }
+
+    struct BlockState {
+      int64_t SP = 0;
+      uint8_t OverwrittenMask = 0;
+    };
+    DenseMap<llvm::BasicBlock *, BlockState> BlockStates;
+    SmallVector<llvm::BasicBlock *, 16> Worklist;
+    llvm::BasicBlock *Entry = &F.getEntryBlock();
+    BlockStates[Entry] = { 0, 0 };
+    Worklist.push_back(Entry);
+
+    std::array<bool, 4> SpilledToHome{ false, false, false, false };
+    std::array<bool, 4> UsedDirectly{ false, false, false, false };
+    std::set<int64_t> EscapedHomeOffsets;
+
+    while (not Worklist.empty()) {
+      llvm::BasicBlock *BB = Worklist.pop_back_val();
+      BlockState State = BlockStates[BB];
+      std::optional<int64_t> CurrentSP = State.SP;
+      uint8_t OverwrittenMask = State.OverwrittenMask;
+      DenseMap<const Value *, int64_t> SPOffsets;
+      SmallVector<std::pair<LoadInst *, unsigned>, 8> InitialArgLoads;
+      bool HitCall = false;
+
+      for (Instruction &I : *BB) {
+        if (getCallTo(&I, Analyzer.preCallHook()) != nullptr) {
+          HitCall = true;
+          break;
+        }
+        if (auto *Load = dyn_cast<LoadInst>(&I)) {
+          Value *Ptr = Load->getPointerOperand();
+          if (Ptr == SP) {
+            if (CurrentSP)
+              SPOffsets[Load] = *CurrentSP;
+          } else if (auto *GV = dyn_cast<GlobalVariable>(Ptr)) {
+            if (auto It = CSVToIndex.find(GV);
+                It != CSVToIndex.end()
+                and (OverwrittenMask & (1u << It->second)) == 0) {
+              InitialArgLoads.emplace_back(Load, It->second);
+            }
+          }
+        } else if (auto *BinOp = dyn_cast<BinaryOperator>(&I)) {
+          auto Opcode = BinOp->getOpcode();
+          if (Opcode == Instruction::Add or Opcode == Instruction::Sub) {
+            Value *LHS = BinOp->getOperand(0);
+            Value *RHS = BinOp->getOperand(1);
+            if (auto *C = dyn_cast<ConstantInt>(RHS);
+                C != nullptr and SPOffsets.count(LHS)) {
+              int64_t Delta = C->getSExtValue();
+              SPOffsets[BinOp] = SPOffsets[LHS]
+                                 + (Opcode == Instruction::Add ? Delta : -Delta);
+            } else if (Opcode == Instruction::Add) {
+              if (auto *C = dyn_cast<ConstantInt>(LHS);
+                  C != nullptr and SPOffsets.count(RHS)) {
+                SPOffsets[BinOp] = SPOffsets[RHS] + C->getSExtValue();
+              }
+            }
+          }
+        } else if (auto *Store = dyn_cast<StoreInst>(&I)) {
+          Value *Val = Store->getValueOperand();
+          Value *Ptr = Store->getPointerOperand();
+          if (auto ItOff = SPOffsets.find(Val); ItOff != SPOffsets.end()) {
+            int64_t Off = ItOff->second;
+            if (Ptr == SP) {
+              CurrentSP = Off;
+            } else if (Off == 16 or Off == 24 or Off == 32) {
+              EscapedHomeOffsets.insert(Off);
+            }
+          } else if (Ptr == SP) {
+            CurrentSP = std::nullopt;
+          }
+          if (auto *GV = dyn_cast<GlobalVariable>(Ptr))
+            if (auto It = CSVToIndex.find(GV); It != CSVToIndex.end())
+              OverwrittenMask |= static_cast<uint8_t>(1u << It->second);
+        }
+      }
+
+      for (auto [Load, Idx] : InitialArgLoads) {
+        int64_t HomeOff = 8 * static_cast<int64_t>(Idx + 1);
+        for (User *U : Load->users()) {
+          auto *Store = dyn_cast<StoreInst>(U);
+          if (Store != nullptr and Store->getValueOperand() == Load) {
+            Value *StorePtr = skipCasts(Store->getPointerOperand());
+            if (auto *I2P = dyn_cast<IntToPtrInst>(StorePtr))
+              StorePtr = I2P->getOperand(0);
+            if (auto ItOff = SPOffsets.find(StorePtr);
+                ItOff != SPOffsets.end() and ItOff->second == HomeOff) {
+              SpilledToHome[Idx] = true;
+              continue;
+            }
+          }
+          UsedDirectly[Idx] = true;
+        }
+      }
+
+      if (not HitCall and CurrentSP) {
+        for (llvm::BasicBlock *Succ : llvm::successors(BB)) {
+          auto [It, Inserted] = BlockStates.try_emplace(Succ,
+                                                        BlockState{
+                                                          *CurrentSP,
+                                                          OverwrittenMask });
+          if (Inserted) {
+            Worklist.push_back(Succ);
+          } else if (It->second.SP == *CurrentSP) {
+            uint8_t Merged = It->second.OverwrittenMask & OverwrittenMask;
+            if (Merged != It->second.OverwrittenMask) {
+              It->second.OverwrittenMask = Merged;
+              Worklist.push_back(Succ);
+            }
+          }
+        }
+      }
+    }
+
+    for (unsigned K = 1; K < 4; ++K) {
+      int64_t VaStartOff = 8 * static_cast<int64_t>(K + 1);
+      if (not EscapedHomeOffsets.contains(VaStartOff))
+        continue;
+      bool AllVariadicSpilledOnly = true;
+      for (unsigned I = K; I < 4; ++I) {
+        if (not SpilledToHome[I] or UsedDirectly[I]) {
+          AllVariadicSpilledOnly = false;
+          break;
+        }
+      }
+      if (AllVariadicSpilledOnly) {
+        CSVSet Result;
+        for (unsigned I = K; I < 4; ++I)
+          Result.insert(ArgCSVs[I]);
+        return Result;
+      }
+    }
+    return {};
+  }
+
   std::set<model::Register::Values> Arguments;
   for (auto Register : ABI.GeneralPurposeArgumentRegisters())
     Arguments.insert(Register);
