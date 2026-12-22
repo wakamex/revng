@@ -603,6 +603,7 @@ lift/translate-only-live-code-pe.S
 lift/trap-check-kept.S
 lift/two-level-jump-table.S
 lift/unbounded-relative-jump-table.S
+lift/uninitialized-phi-local.S
 lift/unwind-entry-after-call-pe.S
 lift/unwind-entry-after-call.S
 lift/wide-division-quotient-bit.S
