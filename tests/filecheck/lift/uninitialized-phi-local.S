@@ -5,9 +5,10 @@
 # a callee after the loop (such as a stack-cookie check whose cold failure path
 # reads r9), the post-loop PHI has an undef incoming on the loop-skip path.
 # Leaving the local uninitialized in C makes reading it undefined behavior,
-# letting an optimizing C compiler delete the loop guard. ExitSSA initializes
-# any alloca with an undef PHI incoming to undef at its lifetime start, which
-# emits an opaque `undef(...)` initializer in C.
+# letting an optimizing C compiler delete the loop guard. ExitSSA
+# zero-initializes any scalar alloca with an undef PHI incoming at its lifetime
+# start so the generated C initializes the local to 0 instead of leaving it
+# uninitialized or emitting a runtime `undef()` call.
 #
 # RUN: clang --target=x86_64-pc-windows-msvc -c %s -o %t.obj
 # RUN: lld-link /entry:test_uninit_phi /export:test_uninit_phi /subsystem:console /nodefaultlib /out:%t %t.obj
@@ -15,7 +16,9 @@
 # RUN: sed 's/<[^>]*>//g' %t.c.ptml | FileCheck %s
 #
 # CHECK-LABEL: test_uninit_phi(
-# CHECK: = undef(generic64_t);
+# CHECK-NOT: undef(
+# CHECK: generic64_t var_0 = 0ULL;
+# CHECK: generic64_t var_1 = 0ULL;
 
     .intel_syntax noprefix
     .text

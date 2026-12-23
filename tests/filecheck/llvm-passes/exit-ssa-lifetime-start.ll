@@ -17,10 +17,10 @@
 ; blocks are `entry` and `loop`, whose dominator is `entry`, so the marker lands
 ; outside the loop.
 ;
-; Note also that an undefined incoming initializes the alloca to undef right
-; after `llvm.lifetime.start` (at the declaration point outside the loop, never
-; inside the loop), so reading the local on the skipped path in C uses `undef()`
-; instead of reading an uninitialized variable.
+; Note also that an undefined incoming zero-initializes the alloca right after
+; `llvm.lifetime.start` (at the declaration point outside the loop, never inside
+; the loop), so reading the local on the skipped path in C is defined without
+; emitting a runtime `undef()` call on paths that never read the variable.
 
 define i32 @loop_carried(i32 %n) {
 entry:
@@ -43,14 +43,14 @@ exit:
 ; CHECK-NEXT: %[[ACC:[0-9]+]] = alloca i32
 ; CHECK-NEXT: %[[I:[0-9]+]] = alloca i32
 ; CHECK-NEXT: call void @llvm.lifetime.start.p0(i64 {{[^,]+}}, ptr %[[ACC]])
-; CHECK-NEXT: store i32 undef, ptr %[[ACC]]
+; CHECK-NEXT: store i32 0, ptr %[[ACC]]
 ; CHECK-NEXT: call void @llvm.lifetime.start.p0(i64 {{[^,]+}}, ptr %[[I]])
 ; CHECK-NEXT: store i32 0, ptr %[[I]]
 ; CHECK-NEXT: br label %loop
 ; CHECK: loop:
-; The marker and undef initializer sit outside the loop, not inside it.
+; The marker and zero initializer sit outside the loop, not inside it.
 ; CHECK-NOT: lifetime.start
-; CHECK-NOT: store i32 undef
+; CHECK-NOT: store i32 0
 
 ; The marker is placed at the dominator of the incoming blocks, not at a single
 ; incoming block, so for a diamond it ends up above the branch rather than in

@@ -803,12 +803,15 @@ void ExitSSAPass::replacePHIEquivalenceClass(const SetVector<PHINode *> &PHIs) {
               << " in Block: " << LifetimeStart->getParent()->getName());
 
   // When any PHI incoming is undef, the skipped edge writes nothing to the
-  // alloca; initialize the variable to undef at its lifetime start so reading
-  // it on that path in C uses the opaque undef() helper instead of reading an
-  // uninitialized local (which clang -O1 treats as UB and folds branches away).
-  if (HasUndefIncoming) {
+  // alloca; zero-initialize the variable at its lifetime start so reading it
+  // on that path in C is defined (preventing clang -O1 from deleting guards)
+  // without calling undef_value() on paths that never read the value or that
+  // pass an ignored register to a callee.
+  Type *AllocatedType = Alloca->getAllocatedType();
+  if (HasUndefIncoming
+      and (AllocatedType->isIntegerTy() or AllocatedType->isPointerTy())) {
     Builder.SetInsertPoint(LifetimeStart->getNextNode(), PHIDebugLoc);
-    Builder.createStoreToVariable(UndefValue::get(Alloca->getAllocatedType()),
+    Builder.createStoreToVariable(Constant::getNullValue(AllocatedType),
                                   Alloca);
   }
 
