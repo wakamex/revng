@@ -1952,17 +1952,27 @@ SegregateFunctionStack::handleCallSite(llvm::CallInst *SSACSCall,
   auto *Callee = dyn_cast<Function>(OldCall->getCalledOperand());
   bool IsDirect = (Callee != nullptr);
 
-  // Obtain or compute the function type for the call
-  FunctionType *CalleeType = nullptr;
+  // Compute the call site's function type from its own prototype layout,
+  // which may differ from the callee's own prototype (for example extra stack
+  // arguments on a direct call whose register signature matches the callee's).
+  LLVMContext &Context = OldCall->getContext();
+  auto Architecture = SSA.Binary.Architecture();
+  FunctionType *CalleeType = &layoutToLLVMFunctionType(Context,
+                                                       Architecture,
+                                                       Layout);
   Value *CalledValue = nullptr;
   if (IsDirect) {
     Function *NewCallee = SSA.getOrCreateNewFunction(Callee);
     CalledValue = NewCallee;
-    CalleeType = NewCallee->getFunctionType();
+    if (NewCallee->getFunctionType() != CalleeType) {
+      revng_log(MismatchLog,
+                getName(Caller)
+                  << " calls " << getName(NewCallee) << " with "
+                  << CalleeType->getNumParams() << " arguments, but it takes "
+                  << NewCallee->getFunctionType()->getNumParams());
+      CalledValue = B.CreateBitCast(NewCallee, CalleeType->getPointerTo());
+    }
   } else {
-    LLVMContext &Context = OldCall->getContext();
-    auto Architecture = SSA.Binary.Architecture();
-    CalleeType = &layoutToLLVMFunctionType(Context, Architecture, Layout);
     CalledValue = B.CreateBitCast(OldCall->getCalledOperand(),
                                   CalleeType->getPointerTo());
   }
@@ -2035,6 +2045,7 @@ SegregateFunctionStack::handleCallSite(llvm::CallInst *SSACSCall,
   }
 
   copy(CalleeType->params(), std::back_inserter(LLVMArgumentTypes));
+  revng_assert(LLVMArgumentTypes.size() == Layout.Arguments.size());
 
   bool MessageEmitted = false;
   for (auto &&[LLVMType, ModelArgument] :
@@ -2268,23 +2279,7 @@ SegregateFunctionStack::handleCallSite(llvm::CallInst *SSACSCall,
     Arguments.erase(Arguments.begin());
   }
 
-  // A direct callee whose own prototype takes a different number of arguments
-  // than this call site's prototype gives is called through a cast to the
-  // call site's type, as an indirect call is
-  if (IsDirect and CalleeType->getNumParams() != Arguments.size()) {
-    auto Architecture = SSA.Binary.Architecture();
-    FunctionType *CallSiteType = &layoutToLLVMFunctionType(OldCall
-                                                             ->getContext(),
-                                                           Architecture,
-                                                           Layout);
-    revng_log(MismatchLog,
-              getName(Caller) << " calls " << getName(CalledValue) << " with "
-                              << Arguments.size() << " arguments, but it takes "
-                              << CalleeType->getNumParams());
-    revng_assert(CallSiteType->getNumParams() == Arguments.size());
-    CalleeType = CallSiteType;
-    CalledValue = B.CreateBitCast(CalledValue, CalleeType->getPointerTo());
-  }
+  revng_assert(CalleeType->getNumParams() == Arguments.size());
 
   // If the old return type and the new one are identical, switch to the old
   // one in the new call
